@@ -156,6 +156,7 @@ kernel/      The encoded seed
   manifest.json    Sources, breakdowns, proofs, immediates, boot order
   README.md  Encoding status
 ignis0/      Stage-0 IL interpreter (Rust) — the ignition substrate
+ignis0-asm/  Pure x86-64 assembly stage-0 substrate + bare-metal Multiboot 1 kernel (zero OS, zero libc)
 LICENSE      MIT
 ```
 
@@ -243,6 +244,8 @@ cargo run -- version
 | `derive.rs` | Derivation rules consumed by `FormEnvelope` |
 | `runner.rs` | Envelope-aware Form runner used by the CLI |
 | `verify.rs` | Envelope verifier (`ProofStatus` + envelope checks) |
+| `asm_harness.rs` | Zero-HTTP assembler LLM backend (`Synthesis/infer-asm/v1`) + A9.4 Rust ↔ `ignis0-asm` cross-substrate verifier |
+| `rsi_harness.rs` | Proof-gated RSI ignition loop connecting assembler LLM inference to `FormEnvelope` verification and A7.4 rollback |
 | `fuzz/` | `cargo-fuzz` harness for the parser and wire codec |
 
 ### CI

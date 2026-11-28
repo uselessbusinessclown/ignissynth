@@ -3,3 +3,4 @@ result
 result-*
 *.img
 .direnv/
+ignis0-asm/build/

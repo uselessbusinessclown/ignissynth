@@ -15,13 +15,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
+use ignis0::asm_harness::{
+    asm_infer_cap_id, AsmHarnessConfig, AsmHarnessInferenceCapability, CrossSubstrateVerifier,
+    ASM_INFER_CAP_DESCRIPTOR,
+};
 use ignis0::capability::{builtin_cap_id, GPU_COMPUTE_CAP_DESCRIPTOR, INFER_CAP_DESCRIPTOR};
 use ignis0::derive::derive_form;
-use ignis0::envelope::{FormEnvelope, ProofStatus};
+use ignis0::envelope::{FormEnvelope, Op, Payload, ProofStatus, GENESIS_RULE};
 use ignis0::fixed_point::{FixedPointCheck, FixedPointVerdict};
 use ignis0::parser::parse_form_lines;
 use ignis0::pretty::pretty_print;
+use ignis0::rsi_harness::{RsiDecision, RsiIgnitionHarness};
 use ignis0::runner::{run_envelope, EnvelopeMode, OpDecision};
 use ignis0::verify::{verify, Ledger, VerifyError};
 
@@ -42,6 +48,8 @@ fn main() -> ExitCode {
             run_caps();
             ExitCode::SUCCESS
         }
+        "asm-verify" => run_asm_verify_cmd(&args),
+        "rsi-demo" => run_rsi_demo_cmd(&args),
         "verify" => run_verify_cmd(&args),
         "run" => run_run_cmd(&args),
         "explain" => run_explain_cmd(&args),
@@ -66,6 +74,10 @@ fn print_help() {
              ignis0 fixed-point          Run the A9.3 fixed-point check\n\
              ignis0 pretty-print <file>  Parse and pretty-print a .form file\n\
              ignis0 caps                 Print canonical CapIds for built-in capabilities\n\
+             ignis0 asm-verify [--asm <bin>]\n\
+                                         Run A9.4 cross-substrate check (Rust <-> ignis0-asm)\n\
+             ignis0 rsi-demo [--asm <bin>]\n\
+                                         Run deterministic proof-gated RSI ignition demo\n\
          \n\
          Envelope (derivation-gated execution) commands:\n\
          \n\
@@ -86,8 +98,9 @@ fn print_help() {
              --features infer   HTTP inference backend (ollama / llama.cpp / vllm)\n\
              --features gpu     wgpu GPU compute shader dispatch\n\
              --features compute both infer + gpu\n\
+             (zero-HTTP assembler harness Synthesis/infer-asm/v1 is always available)\n\
          \n\
-         See ../kernel/IGNITION-BOOTSTRAP.md for the full contract."
+         See ../kernel/IGNITION-BOOTSTRAP.md and ../docs/BARE-METAL-ASM-HARNESS.md."
     );
 }
 
@@ -99,26 +112,43 @@ fn print_help() {
 /// bumping the descriptor and all Forms that reference the old hash.
 fn run_caps() {
     let infer_id = builtin_cap_id(INFER_CAP_DESCRIPTOR);
+    let asm_infer_id = asm_infer_cap_id();
     let gpu_id = builtin_cap_id(GPU_COMPUTE_CAP_DESCRIPTOR);
 
     println!("ignis0 built-in capability IDs");
     println!();
     println!(
-        "  Synthesis/infer/v1  descriptor = {:?}",
+        "  Synthesis/infer/v1      descriptor = {:?}",
         std::str::from_utf8(INFER_CAP_DESCRIPTOR).unwrap_or("(non-utf8)")
     );
-    println!("                      cap_id     = {}", infer_id.short());
+    println!(
+        "                          cap_id     = {}",
+        infer_id.short()
+    );
     println!();
     println!(
-        "  Compute/gpu/v1      descriptor = {:?}",
+        "  Synthesis/infer-asm/v1  descriptor = {:?}",
+        std::str::from_utf8(ASM_INFER_CAP_DESCRIPTOR).unwrap_or("(non-utf8)")
+    );
+    println!(
+        "                          cap_id     = {}",
+        asm_infer_id.short()
+    );
+    println!();
+    println!(
+        "  Compute/gpu/v1          descriptor = {:?}",
         std::str::from_utf8(GPU_COMPUTE_CAP_DESCRIPTOR).unwrap_or("(non-utf8)")
     );
-    println!("                      cap_id     = {}", gpu_id.short());
+    println!("                          cap_id     = {}", gpu_id.short());
     println!();
-    println!("IL usage (inference, INVOKE 2):");
+    println!("IL usage (inference — HTTP or zero-HTTP assembler harness, INVOKE 2):");
     println!("  PUSH <prompt_hash>   ; Hash of a Bytes/v1 substance");
     println!("  PUSH <params_hash>   ; Hash of InferParams/v1 or BOTTOM");
-    println!("  PUSH {}  ; infer_cap_id (above)", infer_id.short());
+    println!(
+        "  PUSH {}  ; infer_cap_id (or {} for infer-asm)",
+        infer_id.short(),
+        asm_infer_id.short()
+    );
     println!("  INVOKE 2");
     println!();
     println!("IL usage (GPU compute, INVOKE 3):");
@@ -220,6 +250,193 @@ fn run_fixed_point() {
             std::process::exit(1);
         }
     }
+}
+
+// ── Assembler harness & proof-gated RSI commands ─────────────────────
+
+fn parse_optional_asm_flag(args: &[String], subcommand: &str) -> Result<Option<PathBuf>, ExitCode> {
+    let mut asm_path: Option<PathBuf> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--asm" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("ignis0 {}: --asm requires a path", subcommand);
+                    return Err(ExitCode::from(2));
+                };
+                asm_path = Some(PathBuf::from(p));
+                i += 2;
+            }
+            other => {
+                eprintln!("ignis0 {}: unrecognised argument {:?}", subcommand, other);
+                return Err(ExitCode::from(2));
+            }
+        }
+    }
+    Ok(asm_path)
+}
+
+fn default_asm_binary_path() -> PathBuf {
+    let candidate = PathBuf::from("../ignis0-asm/build/ignis0-asm");
+    if candidate.exists() {
+        candidate
+    } else {
+        PathBuf::from("ignis0-asm/build/ignis0-asm")
+    }
+}
+
+fn run_asm_verify_cmd(args: &[String]) -> ExitCode {
+    let asm_path = match parse_optional_asm_flag(args, "asm-verify") {
+        Ok(Some(p)) => p,
+        Ok(None) => default_asm_binary_path(),
+        Err(code) => return code,
+    };
+
+    let verifier = CrossSubstrateVerifier::new(&asm_path);
+    match verifier.verify_all() {
+        Ok(report) => {
+            println!("asm-verify: PASS (A9.4 cross-substrate agreement)");
+            println!("  asm_binary     = {}", report.asm_binary);
+            println!(
+                "  asm_blake3     = {}",
+                short_hash(&report.asm_binary_blake3)
+            );
+            println!("  asm_info       = {}", report.asm_info_line);
+            println!("  simd_selftest  = {}", report.simd_selftest_line);
+            println!(
+                "  A9.3 parity    = Nat({}) (depths 1, {}, {})",
+                report.a9_3_direct_nat, report.a9_3_indirect_1_depth, report.a9_3_indirect_2_depth
+            );
+            println!(
+                "  wire diff tests = {} passed (Rust ignis0 == x86-64 ignis0-asm)",
+                report.differential_cases_passed
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("asm-verify: FAIL — {}", e);
+            eprintln!(
+                "hint: build the pure x86-64 substrate first via `make -C ../ignis0-asm all`"
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_rsi_demo_cmd(args: &[String]) -> ExitCode {
+    let asm_opt = match parse_optional_asm_flag(args, "rsi-demo") {
+        Ok(p) => p.or_else(|| {
+            let def = default_asm_binary_path();
+            if def.exists() {
+                Some(def)
+            } else {
+                None
+            }
+        }),
+        Err(code) => return code,
+    };
+
+    let genesis = FormEnvelope {
+        form_id: "seed/hephaistion/v0".into(),
+        hash: String::new(),
+        parents: vec![],
+        rule: GENESIS_RULE.into(),
+        proof_status: ProofStatus::Verified,
+        open_obligations: vec![],
+        capabilities: vec![],
+        payload: Payload {
+            ops: vec![Op::Emit {
+                text: "hephaistion v0 active".into(),
+            }],
+        },
+    }
+    .with_canonical_hash();
+
+    let genesis_for_mock = genesis.clone();
+    let asm_cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
+        "demo-q8-harness",
+        move |prompt, _| {
+            if prompt.contains("unsafe-cap-escalation") {
+                let mut bad = derive_form(
+                    &genesis_for_mock,
+                    "hallucinated-write",
+                    Some(Payload {
+                        ops: vec![Op::Write {
+                            path: "/dev/mem".into(),
+                            content: "unsafe".into(),
+                        }],
+                    }),
+                );
+                bad.proof_status = ProofStatus::Verified;
+                bad.with_canonical_hash().to_pretty_json()
+            } else {
+                let mut good = derive_form(
+                    &genesis_for_mock,
+                    "opt-attention-v1",
+                    Some(Payload {
+                        ops: vec![Op::Emit {
+                            text: "hephaistion v1: verified self-improvement active".into(),
+                        }],
+                    }),
+                );
+                good.proof_status = ProofStatus::Verified;
+                good.with_canonical_hash().to_pretty_json()
+            }
+        },
+    )));
+
+    let mut harness = match RsiIgnitionHarness::new(genesis, asm_cap, asm_opt) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("rsi-demo: init failed: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    println!("rsi-demo: starting from {}", harness.active().form_id);
+
+    for prov in [
+        "unsafe-cap-escalation: attempt raw write without cap",
+        "optimise-vigil-loop: emit refined telemetry under proof",
+    ] {
+        match harness.run_epoch(prov) {
+            Ok(rec) => {
+                println!(
+                    "  epoch {}: transport={} verified={} asm_fp={:?}",
+                    rec.epoch,
+                    rec.attestation.transport_kind,
+                    rec.verify_admitted,
+                    rec.asm_fixed_point_passed
+                );
+                match &rec.decision {
+                    RsiDecision::Promoted {
+                        new_active_id,
+                        new_active_hash,
+                    } => {
+                        println!(
+                            "    -> PROMOTED  {} ({})",
+                            new_active_id,
+                            short_hash(new_active_hash)
+                        );
+                    }
+                    RsiDecision::RolledBack { active_id, reason } => {
+                        println!("    -> ROLLED BACK (active={}) — {}", active_id, reason);
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("rsi-demo: epoch failed: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    }
+
+    println!(
+        "rsi-demo: PASS (active={}, store_digest={})",
+        harness.active().form_id,
+        harness.store_digest().short()
+    );
+    ExitCode::SUCCESS
 }
 
 // ── Envelope commands ────────────────────────────────────────────────

@@ -81,6 +81,8 @@ consistently say "Thirty-five". This scaffold implements all 35.
 cd ignis0
 cargo test                                           # full test suite
 cargo run -- fixed-point                             # A9.3 verdict
+cargo run -- asm-verify --asm ../ignis0-asm/build/ignis0-asm  # A9.4 Rust <-> x86-64 parity
+cargo run -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # proof-gated RSI loop demo
 cargo run -- pretty-print ../kernel/forms/helpers/canon-normalise.form
 cargo run -- version
 ```
@@ -140,9 +142,11 @@ ignis0/
     value.rs            # Value, Hash, TrapKind
     opcode.rs           # the 35 opcode variants
     exec.rs             # ExecState + small-step interpreter (CALL/RET)
-    store.rs            # in-memory substance store (S-03 abstract)
+    store.rs            # in-memory + persistent HAMT substance stores (S-03)
     registry.rs         # content-addressed FormRegistry + slot store
     capability.rs       # CapabilityRegistry + builtin GPU/inference caps
+    asm_harness.rs      # zero-HTTP assembler LLM backend + A9.4 cross-substrate verifier
+    rsi_harness.rs      # proof-gated RSI ignition loop over assembler harness
     parser.rs           # line-oriented scaffold parser (pre-wire)
     wire.rs             # byte-exact wire codec
     pretty.rs           # Vec<Opcode> → scaffold source text
@@ -157,6 +161,7 @@ ignis0/
     wire.rs             # wire codec round-trip + negative tests
     opcode_tests.rs     # per-opcode IL-outcome integration tests
     envelope_test.rs    # 3 demo scenarios for derivation-gated execution
+    asm_harness_test.rs # assembler harness, RSI gating, and Rust <-> x86-64 parity tests
   fuzz/
     Cargo.toml          # cargo-fuzz harness (separate crate)
     fuzz_targets/       # decode_form, parse_form_lines

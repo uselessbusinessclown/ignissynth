@@ -121,6 +121,29 @@ jobs:
             exit 1
           fi
 
+  # ── Pure x86-64 assembly stage-0 substrate & A9.4 cross-check ────────
+  ignis0-asm:
+    name: ignis0-asm (x86-64 bare-metal + A9.4 cross-substrate)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and self-test pure x86-64 assembly targets
+        working-directory: ignis0-asm
+        run: make test
+
+      - name: Run A9.4 cross-substrate verification (Rust ignis0 <-> x86-64 ignis0-asm)
+        working-directory: ignis0
+        run: |
+          set -e
+          cargo run --locked --quiet -- asm-verify --asm ../ignis0-asm/build/ignis0-asm
+          cargo run --locked --quiet -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm
+          cargo test --locked --test asm_harness_test
+
   # ── Proof-artifact structural checker ────────────────────────────────
   proof-check:
     name: Proof artifacts (structural lint)

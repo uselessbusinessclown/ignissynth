@@ -8,6 +8,7 @@
 //! is not part of IgnisSynth; it is the software IgnisSynth runs
 //! on top of, analogous to a CPU for an ordinary program.
 
+pub mod asm_harness;
 pub mod capability;
 pub mod derive;
 pub mod envelope;
@@ -17,12 +18,18 @@ pub mod opcode;
 pub mod parser;
 pub mod pretty;
 pub mod registry;
+pub mod rsi_harness;
 pub mod runner;
 pub mod store;
 pub mod value;
 pub mod verify;
 pub mod wire;
 
+pub use asm_harness::{
+    asm_infer_cap_id, AsmHarnessConfig, AsmHarnessError, AsmHarnessInferenceCapability,
+    AsmTransport, CrossSubstrateReport, CrossSubstrateVerifier, HarnessAttestation,
+    ASM_INFER_CAP_DESCRIPTOR,
+};
 pub use capability::{
     builtin_cap_id, CapabilityInvoker, CapabilityRegistry, GpuComputeConfig, InferenceConfig,
     GPU_COMPUTE_CAP_DESCRIPTOR, INFER_CAP_DESCRIPTOR,
@@ -38,6 +45,7 @@ pub use opcode::Opcode;
 pub use parser::{parse_form_lines, ParseError};
 pub use pretty::{opcode_to_line, pretty_print, pretty_print_with_header};
 pub use registry::{FormRegistry, LoadedForm};
+pub use rsi_harness::{RsiDecision, RsiEpochRecord, RsiIgnitionHarness};
 pub use runner::{
     run_envelope, run_envelope_with_mode, EnvelopeMode, EnvelopeRunResult, OpDecision,
 };
