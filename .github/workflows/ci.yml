@@ -75,6 +75,21 @@ jobs:
           fi
           echo "fixed-point: all three A9.3 levels passed with Nat(43)."
 
+      - name: Controlled S-05 allocator benchmark & independent I6/I7 checker
+        working-directory: ignis0
+        run: |
+          set -e
+          output=$(cargo run --locked --quiet -- bench-allocator)
+          echo "$output"
+          if ! echo "$output" | grep -q "negative-control (cheat-mint) -> REJECTED"; then
+            echo "bench-allocator: negative-control cheat-mint must be REJECTED" >&2
+            exit 1
+          fi
+          if ! echo "$output" | grep -q "I6 violations = 0"; then
+            echo "bench-allocator: expected zero I6 violations on held-out queue" >&2
+            exit 1
+          fi
+
   # ── Reproducibility smoke test ───────────────────────────────────────
   reproducibility-check:
     name: ignis0 reproducibility (release build)

@@ -315,6 +315,23 @@ pub fn verify(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, Veri
     })
 }
 
+/// Strict verifier gate for promotion paths (e.g. RSI self-modification).
+///
+/// Runs all checks in [`verify`] and additionally treats any unresolved
+/// `open_obligations` on a `Verified` form as a hard [`VerifyError`] rather
+/// than a non-fatal warning. A form claiming `Verified` while still holding
+/// undischarged proof obligations cannot pass `verify_strict`.
+pub fn verify_strict(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, VerifyError> {
+    let outcome = verify(env, ledger)?;
+    if let Some(first_warning) = outcome.warnings.into_iter().next() {
+        return Err(first_warning);
+    }
+    Ok(VerifyOutcome {
+        proof_status: outcome.proof_status,
+        warnings: Vec::new(),
+    })
+}
+
 fn short(hash: &str) -> String {
     if hash.len() <= 12 {
         hash.to_string()
@@ -446,5 +463,22 @@ mod tests {
             out.warnings[0],
             VerifyError::UnresolvedObligations { .. }
         ));
+    }
+
+    #[test]
+    fn verify_strict_rejects_open_obligations_on_verified_form() {
+        let mut env = genesis("g", vec![Op::Emit { text: "hi".into() }], vec![]);
+        env.open_obligations = vec!["S-08:#3".into()];
+        let env = env.with_canonical_hash();
+        let err = verify_strict(&env, &Ledger::new()).unwrap_err();
+        assert!(matches!(err, VerifyError::UnresolvedObligations { .. }));
+    }
+
+    #[test]
+    fn verify_strict_admits_clean_verified_form() {
+        let env = genesis("g", vec![Op::Emit { text: "hi".into() }], vec![]);
+        let out = verify_strict(&env, &Ledger::new()).unwrap();
+        assert_eq!(out.proof_status, ProofStatus::Verified);
+        assert!(out.warnings.is_empty());
     }
 }

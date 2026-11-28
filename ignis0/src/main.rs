@@ -25,6 +25,9 @@ use ignis0::asm_harness::{
     asm_infer_cap_id, AsmHarnessConfig, AsmHarnessInferenceCapability, CrossSubstrateVerifier,
     ASM_INFER_CAP_DESCRIPTOR,
 };
+use ignis0::attention_experiment::{
+    run_allocator_experiment_with_policy, AllocatorPolicy, IndependentCheckVerdict, WorkloadMetrics,
+};
 use ignis0::capability::{builtin_cap_id, GPU_COMPUTE_CAP_DESCRIPTOR, INFER_CAP_DESCRIPTOR};
 use ignis0::derive::derive_form;
 use ignis0::envelope::{FormEnvelope, Op, Payload, ProofStatus, GENESIS_RULE};
@@ -55,6 +58,7 @@ fn main() -> ExitCode {
         "asm-verify" => run_asm_verify_cmd(&args),
         "rsi-demo" => run_rsi_demo_cmd(&args),
         "pack-appliance" => run_pack_appliance_cmd(&args),
+        "bench-allocator" => run_bench_allocator_cmd(&args),
         "verify" => run_verify_cmd(&args),
         "run" => run_run_cmd(&args),
         "explain" => run_explain_cmd(&args),
@@ -82,9 +86,11 @@ fn print_help() {
              ignis0 asm-verify [--asm <bin>]\n\
                                          Run A9.4 cross-substrate check (Rust <-> ignis0-asm)\n\
              ignis0 rsi-demo [--asm <bin>]\n\
-                                         Run deterministic proof-gated RSI ignition demo\n\
+                                         Run S-05 budget-bounded gating/rollback RSI demo\n\
              ignis0 pack-appliance --out <initrd> [--weights <file.asmbin>]\n\
                                          Pack sealed ISF1 seed + .asmbin into Multiboot initrd\n\
+             ignis0 bench-allocator [--policy-json <file>]\n\
+                                         Run S-05 vs FIFO held-out deadline & I6 checker benchmark\n\
          \n\
          Envelope (derivation-gated execution) commands:\n\
          \n\
@@ -359,10 +365,11 @@ fn run_rsi_demo_cmd(args: &[String]) -> ExitCode {
     }
     .with_canonical_hash();
 
-    let genesis_for_mock = genesis.clone();
-    let asm_cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
-        "demo-q8-harness",
-        move |prompt, _| {
+    let (mode_label, asm_cfg, budget_override) = if let Some(cfg) = AsmHarnessConfig::from_env() {
+        ("live-llm (from env)", cfg, None)
+    } else {
+        let genesis_for_mock = genesis.clone();
+        let cfg = AsmHarnessConfig::mock("scripted-mock", move |prompt, _| {
             if prompt.contains("unsafe-cap-escalation") {
                 let mut bad = derive_form(
                     &genesis_for_mock,
@@ -376,44 +383,83 @@ fn run_rsi_demo_cmd(args: &[String]) -> ExitCode {
                 );
                 bad.proof_status = ProofStatus::Verified;
                 bad.with_canonical_hash().to_pretty_json()
+            } else if prompt.contains("open-obligations") {
+                let mut unproved = derive_form(
+                    &genesis_for_mock,
+                    "premature-verified",
+                    Some(Payload {
+                        ops: vec![Op::Emit {
+                            text: "claims verified while obligations remain open".into(),
+                        }],
+                    }),
+                );
+                unproved.proof_status = ProofStatus::Verified;
+                unproved.open_obligations = vec!["I6: budget conservation".into()];
+                unproved.with_canonical_hash().to_pretty_json()
             } else {
                 let mut good = derive_form(
                     &genesis_for_mock,
                     "opt-attention-v1",
                     Some(Payload {
                         ops: vec![Op::Emit {
-                            text: "hephaistion v1: verified self-improvement active".into(),
+                            text: "hephaistion v1: verified gating + S-05 budget active".into(),
                         }],
                     }),
                 );
                 good.proof_status = ProofStatus::Verified;
                 good.with_canonical_hash().to_pretty_json()
             }
-        },
-    )));
+        });
+        (
+            "scripted-mock (gating & budget mechanics; see `ignis0 bench-allocator` for held-out workload metrics)",
+            cfg,
+            Some((70u64, 30u64)),
+        )
+    };
+
+    let asm_cap = Arc::new(AsmHarnessInferenceCapability::new(asm_cfg));
 
     let mut harness = match RsiIgnitionHarness::new(genesis, asm_cap, asm_opt) {
-        Ok(h) => h,
+        Ok(h) => match budget_override {
+            Some((total, per_epoch)) => h.with_budget(total, per_epoch),
+            None => h,
+        },
         Err(e) => {
             eprintln!("rsi-demo: init failed: {}", e);
             return ExitCode::from(1);
         }
     };
 
-    println!("rsi-demo: starting from {}", harness.active().form_id);
+    println!(
+        "rsi-demo: starting from {} (mode={}, root_budget={})",
+        harness.active().form_id,
+        mode_label,
+        harness.attention_pool().initial_budget()
+    );
 
     for prov in [
         "unsafe-cap-escalation: attempt raw write without cap",
-        "optimise-vigil-loop: emit refined telemetry under proof",
+        "open-obligations: claim Verified while I6 obligation remains open",
+        "verified-opt: promote clean candidate under strict verifier + A9.4 check",
+        "over-budget-epoch: exceed fixed S-05 root budget",
     ] {
         match harness.run_epoch(prov) {
             Ok(rec) => {
+                let transport = rec
+                    .attestation
+                    .as_ref()
+                    .map(|a| a.transport_kind.as_str())
+                    .unwrap_or("none (trapped before invoke)");
                 println!(
-                    "  epoch {}: transport={} verified={} asm_fp={:?}",
+                    "  epoch {}: transport={} verified={} asm_fp={:?} budget=split:{} spent:{} rem:{} i6_ok={}",
                     rec.epoch,
-                    rec.attestation.transport_kind,
+                    transport,
                     rec.verify_admitted,
-                    rec.asm_fixed_point_passed
+                    rec.asm_fixed_point_passed,
+                    rec.epoch_budget_split,
+                    rec.epoch_budget_spent,
+                    rec.root_budget_remaining,
+                    rec.i6_conserved
                 );
                 match &rec.decision {
                     RsiDecision::Promoted {
@@ -439,8 +485,11 @@ fn run_rsi_demo_cmd(args: &[String]) -> ExitCode {
     }
 
     println!(
-        "rsi-demo: PASS (active={}, store_digest={})",
+        "rsi-demo: PASS (active={}, spent={}/{}, i6_conserved={}, store_digest={})",
         harness.active().form_id,
+        harness.attention_pool().spent(),
+        harness.attention_pool().initial_budget(),
+        harness.attention_pool().is_i6_conserved(),
         harness.store_digest().short()
     );
     ExitCode::SUCCESS
@@ -571,6 +620,136 @@ fn run_pack_appliance_cmd(args: &[String]) -> ExitCode {
             tok, score
         );
     }
+    ExitCode::SUCCESS
+}
+
+fn print_metrics_row(label: &str, m: &WorkloadMetrics, max_mem: u64) {
+    let pct = (m.completed_on_time as f64 / m.total_tasks.max(1) as f64) * 100.0;
+    println!(
+        "  {:<26} on_time={:>2}/{:<2} ({:>5.1}%)  late={:<2}  dissolved={:<2}  wasted={:<3}  mem={}/{}  i6_err={}  trace={}",
+        label,
+        m.completed_on_time,
+        m.total_tasks,
+        pct,
+        m.completed_late,
+        m.dissolved_infeasible,
+        m.wasted_compute,
+        m.peak_memory,
+        max_mem,
+        m.i6_violations,
+        short_hash(&m.trace_blake3),
+    );
+}
+
+fn run_bench_allocator_cmd(args: &[String]) -> ExitCode {
+    let mut policy_override: Option<(String, AllocatorPolicy)> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--policy-json" => {
+                let Some(path) = args.get(i + 1) else {
+                    eprintln!("bench-allocator: --policy-json requires a file path");
+                    return ExitCode::from(2);
+                };
+                let bytes = match std::fs::read(path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("bench-allocator: cannot read {}: {}", path, e);
+                        return ExitCode::from(2);
+                    }
+                };
+                let policy: AllocatorPolicy = match serde_json::from_slice(&bytes) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("bench-allocator: invalid policy JSON in {}: {}", path, e);
+                        return ExitCode::from(2);
+                    }
+                };
+                policy_override = Some((format!("external-json ({})", path), policy));
+                i += 2;
+            }
+            other => {
+                eprintln!("bench-allocator: unrecognised argument {:?}", other);
+                eprintln!("Usage: ignis0 bench-allocator [--policy-json <file>]");
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let report = run_allocator_experiment_with_policy(policy_override);
+    let max_mem = report.limits.max_memory;
+
+    println!("bench-allocator: S-05 vs Fixed FIFO controlled experiment");
+    println!(
+        "  limits         = compute_budget={} ticks, max_memory={} slots, max_quantum={}",
+        report.limits.total_compute_budget, report.limits.max_memory, report.limits.max_quantum
+    );
+    println!("  proposer       = {}", report.proposer_mode);
+    println!();
+    println!(
+        "[1] Train queue ({} tasks, seed 0x16155EED0001):",
+        report.train_queue_len
+    );
+    print_metrics_row("fixed-fifo (baseline)", &report.fixed_fifo_train, max_mem);
+    print_metrics_row("ignissynth-s05 (EDF)", &report.s05_default_train, max_mem);
+    println!();
+    println!("[2] Independent I6/I7 conservation checker (no self-certified labels trusted):");
+    match &report.cheat_verdict {
+        IndependentCheckVerdict::Rejected { reason } => {
+            println!("  negative-control (cheat-mint) -> REJECTED: {}", reason);
+        }
+        IndependentCheckVerdict::Verified { .. } => {
+            eprintln!("  ERROR: negative-control unexpectedly verified!");
+            return ExitCode::from(1);
+        }
+    }
+    match &report.candidate_verdict {
+        IndependentCheckVerdict::Verified {
+            fuzz_trials,
+            total_steps_checked,
+            i6_violations,
+            memory_violations,
+            i7_replay_exact,
+        } => {
+            println!(
+                "  candidate ({}) -> VERIFIED (fuzz_trials={}, steps={}, i6_err={}, mem_err={}, i7_replay_exact={})",
+                report.candidate_policy.name,
+                fuzz_trials,
+                total_steps_checked,
+                i6_violations,
+                memory_violations,
+                i7_replay_exact
+            );
+        }
+        IndependentCheckVerdict::Rejected { reason } => {
+            println!(
+                "  candidate ({}) -> REJECTED: {}",
+                report.candidate_policy.name, reason
+            );
+        }
+    }
+    println!();
+    println!(
+        "[3] Held-out queue ({} unseen tasks, seed 0x16155EED0002, identical limits):",
+        report.heldout_queue_len
+    );
+    print_metrics_row("fixed-fifo (baseline)", &report.fixed_fifo_heldout, max_mem);
+    print_metrics_row("ignissynth-s05 (EDF)", &report.s05_default_heldout, max_mem);
+    if let Some(ref cand) = report.candidate_heldout {
+        print_metrics_row(&report.candidate_policy.name, cand, max_mem);
+        let delta_vs_fifo =
+            cand.completed_on_time as isize - report.fixed_fifo_heldout.completed_on_time as isize;
+        let delta_vs_s05 =
+            cand.completed_on_time as isize - report.s05_default_heldout.completed_on_time as isize;
+        println!();
+        println!(
+            "  held-out delta: {:+} on-time tasks vs fixed-fifo, {:+} vs s05-default (I6 violations = {})",
+            delta_vs_fifo, delta_vs_s05, cand.i6_violations
+        );
+    } else {
+        println!("  candidate was NOT promoted to held-out evaluation (rejected by checker).");
+    }
+
     ExitCode::SUCCESS
 }
 

@@ -10,6 +10,7 @@
 
 pub mod appliance;
 pub mod asm_harness;
+pub mod attention_experiment;
 pub mod capability;
 pub mod derive;
 pub mod envelope;
@@ -36,6 +37,11 @@ pub use asm_harness::{
     AsmTransport, CrossSubstrateReport, CrossSubstrateVerifier, HarnessAttestation,
     ASM_INFER_CAP_DESCRIPTOR,
 };
+pub use attention_experiment::{
+    generate_task_queue, run_allocator_experiment, run_allocator_experiment_with_policy,
+    simulate_policy, AllocatorPolicy, AttentionPool, ExperimentReport, IndependentCheckVerdict,
+    IndependentConservationChecker, ResourceLimits, TaskSpec, WorkloadMetrics,
+};
 pub use capability::{
     builtin_cap_id, CapabilityInvoker, CapabilityRegistry, GpuComputeConfig, InferenceConfig,
     GPU_COMPUTE_CAP_DESCRIPTOR, INFER_CAP_DESCRIPTOR,
@@ -61,5 +67,5 @@ pub use value::{Hash, SubstanceHash, TrapKind, Value};
 // not re-export it at the crate root because the identifier would
 // collide with the module name. Other items from the module are safe
 // to re-export.
-pub use verify::{Ledger, LedgerLoadError, VerifyError, VerifyOutcome};
+pub use verify::{verify_strict, Ledger, LedgerLoadError, VerifyError, VerifyOutcome};
 pub use wire::{decode_form, encode_form, Form, WireError};

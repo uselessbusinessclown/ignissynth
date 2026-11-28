@@ -55,10 +55,12 @@ versus what is only specified, start here:
 | What | Where | What "done" looks like |
 |---|---|---|
 | **Verify the seed structurally** | `tools/status/build-status.sh` | Regenerates `tools/status/status.json` + `STATUS.md` (versions, opcode/form/proof counts, manifest integrity). CI fails if regen disagrees with the committed copy. |
-| **Build and test `ignis0` (Rust)** | `cd ignis0` then run the commands below | All 147 tests + clippy + fmt exit 0. |
+| **Build and test `ignis0` (Rust)** | `cd ignis0` then run the commands below | All 155 tests + clippy + fmt exit 0. |
 | **Build and test `ignis0-asm` (x86-64)** | `make -C ignis0-asm test` | Builds 14 KB zero-libc ELF + 18 KB Multiboot 1 bare-metal kernel; passes A9.3 fixed-point, AVX2 Q8 SIMD, and Multiboot checksum checks. |
 | **A9.3 / A9.4 cross-substrate check** | `cargo run --locked --quiet -- asm-verify` (inside `ignis0/`) | Prints `asm-verify: PASS` — Rust `ignis0` and pure x86-64 `ignis0-asm` agree across all 6 live `ISF1` wire differential cases. |
-| **Proof-gated RSI + Appliance initrd** | `cargo run --locked --quiet -- rsi-demo` & `pack-appliance` | Demonstrates rollback of unsafe hallucinations, promotion of verified Forms, and packs an `IGRD` Multiboot initrd bootable in QEMU with zero OS. |
+| **Budget-bounded RSI gating demo** | `cargo run --locked --quiet -- rsi-demo` | Uses live env LLM if configured or explicit `scripted-mock` otherwise; demonstrates `S-05` `Opcode::Split` fixed-budget accounting, `verify_strict` open-obligation rejection, rollback, promotion, and `EOverBudget` halt. |
+| **Controlled S-05 allocator benchmark** | `cargo run --locked --quiet -- bench-allocator [--policy-json <file>]` | Compares fixed FIFO vs. naive `S-05` EDF vs. candidate policy on 40 train + 60 strictly held-out tasks under identical compute/memory limits, gated by an independent `I6`/`I7` conservation checker (no self-declared `Verified` labels trusted). |
+| **Appliance initrd** | `cargo run --locked --quiet -- pack-appliance` | Packs sealed `IGSB` seed + `ASMB` `.asmbin` weights into an `IGRD` Multiboot initrd bootable in QEMU with zero OS. |
 | **Read the pivot & seed end-to-end** | `docs/BARE-METAL-ASM-HARNESS.md` → `synthesis/PROTOCOL.md` → `kernel/IL.md` → `breakdown/S-02-cap-registry.md` → `kernel/forms/S-02-cap-registry.form` | Connects the bare-metal ignition pivot to the eight-stage axiom-to-Form discipline. |
 | **Conformance snapshot** | [`tools/status/STATUS.md`](tools/status/STATUS.md) | Single source of repo counts; other docs link here. |
 
@@ -68,14 +70,15 @@ Exact local verification (must all exit 0 — same as CI):
 # 1. Pure x86-64 assembly stage-0 substrate + bare-metal Multiboot 1 kernel
 make -C ignis0-asm test
 
-# 2. Rust stage-0 substrate, cross-substrate parity, RSI demo, and appliance initrd
+# 2. Rust stage-0 substrate, cross-substrate parity, RSI demo, allocator benchmark, and appliance initrd
 cd ignis0
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 cargo run --locked --quiet -- fixed-point                                      # PASS Nat(43)
 cargo run --locked --quiet -- asm-verify --asm ../ignis0-asm/build/ignis0-asm  # A9.4 parity
-cargo run --locked --quiet -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # proof-gated RSI
+cargo run --locked --quiet -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # budget-bounded gating/rollback
+cargo run --locked --quiet -- bench-allocator                                  # held-out S-05 vs FIFO + I6 checker
 cargo run --locked --quiet -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd
 ../ignis0-asm/build/ignis0-asm --exec-initrd < ../ignis0-asm/build/ignis-appliance.initrd
 ```
@@ -89,14 +92,45 @@ qemu-system-x86_64 \
   -cpu Haswell -m 128M -nographic -serial stdio -monitor none -no-reboot
 ```
 
+### Empirical allocator benchmark (`ignis0 bench-allocator`)
+
+To test whether `S-05`'s budgeted attention abstractions actually help on a real
+deadline-constrained workload — and whether a proposed allocator change can be
+verified independently without trusting self-declared `Verified` labels —
+`ignis0 bench-allocator` runs a 40-task training queue and a strictly held-out
+60-task queue under identical limits (`compute_budget=260`, `max_memory=10`,
+`max_quantum=8`):
+
+| Policy (60 unseen held-out tasks) | On-time | Late | Dissolved | Wasted compute | `I6` errors |
+|---|---|---|---|---|---|
+| `fixed-fifo` (baseline) | `4/60 (6.7%)` | `18` | `0` | `213` | `0` |
+| `ignissynth-s05` (naive EDF) | `3/60 (5.0%)` | `19` | `0` | `230` | `0` |
+| `proposed-cheat-mint` (negative control) | *rejected* | — | — | — | caught (20 violations) |
+| `proposed-s05-slack-edf` (EDF + feasible-slack dissolution) | **`19/60 (31.7%)`** | **`0`** | `41` | **`4`** | **`0`** |
+
+Two honest takeaways from the data:
+1. Under tight overload, **naive EDF (`ignissynth-s05`) performs worse than
+   FIFO (`3/60` vs. `4/60`)** because of the classic EDF overload domino effect
+   (burning scarce budget on tasks that can no longer finish on time).
+2. Adding `S-05`-compliant **infeasible-slack dissolution** (returning unspent
+   child budget strictly to the parent pool) passes 200 randomized fuzz trials
+   of `IndependentConservationChecker` (`2895` steps, `i6_err=0`, `mem_err=0`,
+   byte-exact `I7` BLAKE3 replay) and improves held-out on-time completions to
+   `19/60` (**+15 vs. FIFO, +16 vs. naive S-05**). Pass `--policy-json <file>`
+   (or set `IGNIS0_ASM_LLM_BIN`/`IGNIS0_ASM_MODEL`) to evaluate any external
+   model's candidate policy under the exact same checker and held-out queue.
+
 What **runs now**:
 
-- **`ignis0/`** (Rust stage-0 substrate) — all 35 IL opcodes, persistent
+- **`ignis0/`** (Rust stage-0 substrate) — all 35 IL opcodes (including live
+  `S-05` `AttentionPool` backing `Opcode::Split` when attached), persistent
   HAMT `TrieStore` (`S-03`), all three A9.3 fixed-point levels, byte-exact
-  `ISF1` wire codec, `FormEnvelope` derivation-gated control plane,
-  zero-HTTP `Synthesis/infer-asm/v1` assembler LLM capability,
-  `RsiIgnitionHarness` proof-gated self-improvement loop, and `IGRD` v1
-  Multiboot appliance packager (`pack-appliance`).
+  `ISF1` wire codec, `FormEnvelope` derivation-gated control plane with
+  `verify_strict` (rejecting `Verified` forms carrying unresolved
+  `open_obligations`), zero-HTTP `Synthesis/infer-asm/v1` assembler LLM
+  capability, budget-bounded `RsiIgnitionHarness`, `bench-allocator`
+  controlled held-out benchmark + independent `I6`/`I7` conservation checker,
+  and `IGRD` v1 Multiboot appliance packager (`pack-appliance`).
 - **`ignis0-asm/`** (pure x86-64 assembly stage-0 substrate) — 14 KB
   zero-libc static Linux ELF and 18 KB bootable Multiboot 1 bare-metal
   ignition appliance kernel executing sealed `ISF1` wire Forms and AVX2

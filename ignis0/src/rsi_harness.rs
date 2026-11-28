@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::asm_harness::{
     asm_infer_cap_id, AsmHarnessInferenceCapability, CrossSubstrateVerifier, HarnessAttestation,
 };
+use crate::attention_experiment::AttentionPool;
 use crate::capability::{CapabilityInvoker, CapabilityRegistry};
 use crate::envelope::{FormEnvelope, ProofStatus};
 use crate::exec::{ExecState, ExecVerdict, Interpreter};
@@ -43,7 +44,12 @@ use crate::opcode::Opcode;
 use crate::runner::{run_envelope, EnvelopeMode};
 use crate::store::{Store, TrieStore};
 use crate::value::{Hash, TrapKind, Value};
-use crate::verify::{verify, Ledger};
+use crate::verify::{verify_strict, Ledger};
+
+/// Default total fixed compute budget (ticks) for an RSI ignition harness.
+pub const DEFAULT_RSI_ROOT_BUDGET: u64 = 1000;
+/// Default compute budget carved via `S-05` `Opcode::Split` per RSI epoch.
+pub const DEFAULT_RSI_EPOCH_BUDGET: u64 = 100;
 
 /// Outcome of a single proof-gated RSI epoch.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -58,7 +64,7 @@ pub enum RsiDecision {
     },
 }
 
-/// Complete, causally sufficient audit record of one RSI epoch (`A0.4`, `A7.5`).
+/// Complete, causally sufficient audit record of one RSI epoch (`A0.4`, `A7.5`, `I6`).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct RsiEpochRecord {
     pub epoch: u64,
@@ -66,11 +72,21 @@ pub struct RsiEpochRecord {
     pub parent_hash: String,
     pub provocation: String,
     pub provocation_hash: String,
-    pub attestation: HarnessAttestation,
+    /// `None` if `S-05` `Opcode::Split` trapped `EOverBudget` before invoking
+    /// the synthesis capability.
+    pub attestation: Option<HarnessAttestation>,
     pub candidate_form_id: Option<String>,
     pub candidate_hash: Option<String>,
     pub verify_admitted: bool,
     pub asm_fixed_point_passed: Option<bool>,
+    /// Budget carved from the root `AttentionPool` via IL `Opcode::Split`.
+    pub epoch_budget_split: u64,
+    /// Budget actually spent by this epoch (the remainder dissolved back to root).
+    pub epoch_budget_spent: u64,
+    /// Remaining root budget after epoch dissolution.
+    pub root_budget_remaining: u64,
+    /// Whether `I6` conservation (`spent + root_remaining + children == initial`) held.
+    pub i6_conserved: bool,
     pub decision: RsiDecision,
 }
 
@@ -92,7 +108,8 @@ impl CapabilityInvoker for SharedAsmCap {
     }
 }
 
-/// Proof-gated RSI ignition harness backed by an assembler LLM capability.
+/// Proof-gated RSI ignition harness backed by an assembler LLM capability and
+/// bounded by an `S-05` `I6`-conserving [`AttentionPool`].
 pub struct RsiIgnitionHarness {
     active: FormEnvelope,
     ledger: Ledger,
@@ -100,6 +117,8 @@ pub struct RsiIgnitionHarness {
     cap_registry: Arc<CapabilityRegistry>,
     asm_cap: Arc<AsmHarnessInferenceCapability>,
     asm_binary: Option<PathBuf>,
+    attention: AttentionPool,
+    per_epoch_budget: u64,
     epoch_counter: u64,
     history: Vec<RsiEpochRecord>,
 }
@@ -107,15 +126,15 @@ pub struct RsiIgnitionHarness {
 impl RsiIgnitionHarness {
     /// Construct a new RSI ignition harness starting from a verified genesis
     /// `FormEnvelope`. Returns an error if `genesis` does not itself pass
-    /// `verify::verify`.
+    /// [`verify_strict`].
     pub fn new(
         genesis: FormEnvelope,
         asm_cap: Arc<AsmHarnessInferenceCapability>,
         asm_binary: Option<PathBuf>,
     ) -> Result<Self, String> {
         let mut ledger = Ledger::new();
-        let outcome = verify(&genesis, &ledger)
-            .map_err(|e| format!("genesis envelope failed verification: {}", e))?;
+        let outcome = verify_strict(&genesis, &ledger)
+            .map_err(|e| format!("genesis envelope failed strict verification: {}", e))?;
         if outcome.proof_status != ProofStatus::Verified {
             return Err(format!(
                 "genesis envelope must be Verified, got {:?}",
@@ -137,9 +156,19 @@ impl RsiIgnitionHarness {
             cap_registry: reg.into_arc(),
             asm_cap,
             asm_binary,
+            attention: AttentionPool::new(DEFAULT_RSI_ROOT_BUDGET),
+            per_epoch_budget: DEFAULT_RSI_EPOCH_BUDGET,
             epoch_counter: 0,
             history: Vec::new(),
         })
+    }
+
+    /// Configure a custom fixed root attention budget and per-epoch `SPLIT`
+    /// allocation (`S-05` `I6` conservation).
+    pub fn with_budget(mut self, total_budget: u64, per_epoch_budget: u64) -> Self {
+        self.attention = AttentionPool::new(total_budget);
+        self.per_epoch_budget = per_epoch_budget;
+        self
     }
 
     pub fn active(&self) -> &FormEnvelope {
@@ -154,11 +183,17 @@ impl RsiIgnitionHarness {
         self.store.digest()
     }
 
+    pub fn attention_pool(&self) -> &AttentionPool {
+        &self.attention
+    }
+
     /// Execute one Hephaistion-style RSI epoch driven by `provocation`.
     ///
-    /// The synthesis prompt is dispatched through the IL `INVOKE 2` opcode
-    /// to `Synthesis/infer-asm/v1`. The returned candidate is strictly gated
-    /// before any promotion occurs.
+    /// First carves `per_epoch_budget` ticks from the fixed root
+    /// [`AttentionPool`] using IL `Opcode::Split` (trapping `EOverBudget`
+    /// *before* inference if the fixed budget is exhausted), then dispatches
+    /// `Opcode::Invoke { n: 2 }` to `Synthesis/infer-asm/v1`. Unused epoch
+    /// budget dissolves back to the root pool under strict `I6` conservation.
     pub fn run_epoch(&mut self, provocation: &str) -> Result<RsiEpochRecord, String> {
         self.epoch_counter += 1;
         let epoch = self.epoch_counter;
@@ -166,29 +201,68 @@ impl RsiIgnitionHarness {
         let parent_hash = self.active.hash.clone();
 
         let prompt = format!(
-            "IGNISSYNTH-RSI-EPOCH={}\nPARENT_ID={}\nPARENT_HASH={}\nCAPS={:?}\nPROVOCATION={}\n",
-            epoch, parent_id, parent_hash, self.active.capabilities, provocation
+            "IGNISSYNTH-RSI-EPOCH={}\nPARENT_ID={}\nPARENT_HASH={}\nCAPS={:?}\nBUDGET={}\nPROVOCATION={}\n",
+            epoch,
+            parent_id,
+            parent_hash,
+            self.active.capabilities,
+            self.per_epoch_budget,
+            provocation
         );
         let prov_hash = blake3::hash(provocation.as_bytes()).to_hex().to_string();
 
-        // Seal prompt into persistent HAMT TrieStore and dispatch via IL INVOKE.
+        // Seal prompt into persistent HAMT TrieStore, split fixed attention
+        // budget via S-05 Opcode::Split, and dispatch via IL Opcode::Invoke.
         let prompt_hash = self
             .store
             .seal("Bytes/v1", Value::Bytes(prompt.into_bytes()));
         let cap_id = asm_infer_cap_id();
         let synth_code = vec![
+            Opcode::Push(Value::Nat(u128::from(self.per_epoch_budget))),
+            Opcode::Split,
             Opcode::Push(Value::Hash(prompt_hash)),
             Opcode::Push(Value::Hash(Hash::BOTTOM)),
             Opcode::Push(Value::Hash(cap_id)),
             Opcode::Invoke { n: 2 },
+            Opcode::MakePair,
             Opcode::Ret,
         ];
         let mut state = ExecState::new(Hash::of(b"hephaistion/rsi_epoch"), synth_code, 0, vec![]);
-        let mut interp =
-            Interpreter::new(&mut self.store).with_cap_registry(Arc::clone(&self.cap_registry));
+        let mut interp = Interpreter::new(&mut self.store)
+            .with_cap_registry(Arc::clone(&self.cap_registry))
+            .with_attention(&mut self.attention);
 
-        let output_hash = match interp.run(&mut state, 128) {
-            ExecVerdict::Returned(Value::Hash(h)) => h,
+        let (att_id, output_hash) = match interp.run(&mut state, 128) {
+            ExecVerdict::Returned(Value::Pair(a, b)) => match (*a, *b) {
+                (Value::Hash(att), Value::Hash(out)) => (att, out),
+                other => {
+                    return Err(format!(
+                        "unexpected Pair payload during synthesis: {:?}",
+                        other
+                    ));
+                }
+            },
+            ExecVerdict::Trapped(TrapKind::EOverBudget) => {
+                return Ok(self.record_rollback(
+                    epoch,
+                    parent_id,
+                    parent_hash,
+                    provocation.to_string(),
+                    prov_hash,
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    0,
+                    0,
+                    format!(
+                        "S-05 attention budget exhausted (EOverBudget): requested {} ticks, root has {} remaining",
+                        self.per_epoch_budget,
+                        self.attention.root_remaining()
+                    ),
+                ));
+            }
             ExecVerdict::Trapped(k) => {
                 return Err(format!("IL synthesis invocation trapped: {}", k));
             }
@@ -210,6 +284,15 @@ impl RsiIgnitionHarness {
             other => return Err(format!("expected Bytes completion, got {:?}", other)),
         };
 
+        // Account for synthesis compute cost from the split child budget, then
+        // dissolve unused budget back to the root pool (S-05 I6 conservation).
+        let split_budget = self.per_epoch_budget;
+        let spend_ticks = (10u64.saturating_add((raw_candidate.len() as u64) / 64))
+            .min(split_budget)
+            .max(1);
+        let _ = self.attention.spend(att_id, spend_ticks);
+        let _returned_to_root = self.attention.dissolve(att_id);
+
         // Gate 1: Parse candidate FormEnvelope
         let candidate = match FormEnvelope::from_json_bytes(&raw_candidate) {
             Ok(env) => env,
@@ -220,11 +303,13 @@ impl RsiIgnitionHarness {
                     parent_hash,
                     provocation.to_string(),
                     prov_hash,
-                    attestation,
+                    Some(attestation),
                     None,
                     None,
                     false,
                     None,
+                    split_budget,
+                    spend_ticks,
                     format!("malformed candidate envelope (rejected before gate): {}", e),
                 ));
             }
@@ -241,11 +326,13 @@ impl RsiIgnitionHarness {
                 parent_hash,
                 provocation.to_string(),
                 prov_hash,
-                attestation,
+                Some(attestation),
                 Some(cand_id),
                 Some(cand_hash),
                 false,
                 None,
+                split_budget,
+                spend_ticks,
                 format!(
                     "candidate parents {:?} do not link to active form {}",
                     candidate.parents, self.active.form_id
@@ -253,8 +340,9 @@ impl RsiIgnitionHarness {
             ));
         }
 
-        // Gate 3: Derivation + canonical BLAKE3 + capability + proof verification
-        let verify_outcome = match verify(&candidate, &self.ledger) {
+        // Gate 3: Strict verification — canonical BLAKE3 + parent linkage +
+        // declared capabilities + proof status + zero unresolved obligations.
+        let verify_outcome = match verify_strict(&candidate, &self.ledger) {
             Ok(o) => o,
             Err(e) => {
                 return Ok(self.record_rollback(
@@ -263,17 +351,19 @@ impl RsiIgnitionHarness {
                     parent_hash,
                     provocation.to_string(),
                     prov_hash,
-                    attestation,
+                    Some(attestation),
                     Some(cand_id),
                     Some(cand_hash),
                     false,
                     None,
-                    format!("verifier refused candidate: {}", e),
+                    split_budget,
+                    spend_ticks,
+                    format!("strict verifier refused candidate: {}", e),
                 ));
             }
         };
 
-        // Gate 4: Shadow execution check; A7.2 forbids promoting unverified/deferred Forms
+        // Gate 4: Shadow execution check; A7.2 forbids promoting Deferred Forms.
         let run_result = run_envelope(&candidate, &verify_outcome);
         if verify_outcome.proof_status != ProofStatus::Verified
             || run_result.mode != EnvelopeMode::Full
@@ -284,11 +374,13 @@ impl RsiIgnitionHarness {
                 parent_hash,
                 provocation.to_string(),
                 prov_hash,
-                attestation,
+                Some(attestation),
                 Some(cand_id),
                 Some(cand_hash),
                 true,
                 None,
+                split_budget,
+                spend_ticks,
                 format!(
                     "proof status {:?} permits {:?} shadow mode only; A7.2 requires Verified for promotion",
                     verify_outcome.proof_status, run_result.mode
@@ -308,11 +400,13 @@ impl RsiIgnitionHarness {
                         parent_hash,
                         provocation.to_string(),
                         prov_hash,
-                        attestation,
+                        Some(attestation),
                         Some(cand_id),
                         Some(cand_hash),
                         true,
                         Some(false),
+                        split_budget,
+                        spend_ticks,
                         format!("A9.4 cross-substrate fixed-point check failed: {}", e),
                     ));
                 }
@@ -331,11 +425,15 @@ impl RsiIgnitionHarness {
             parent_hash,
             provocation: provocation.to_string(),
             provocation_hash: prov_hash,
-            attestation,
+            attestation: Some(attestation),
             candidate_form_id: Some(cand_id.clone()),
             candidate_hash: Some(cand_hash.clone()),
             verify_admitted: true,
             asm_fixed_point_passed: asm_fp_passed,
+            epoch_budget_split: split_budget,
+            epoch_budget_spent: spend_ticks,
+            root_budget_remaining: self.attention.root_remaining(),
+            i6_conserved: self.attention.is_i6_conserved(),
             decision: RsiDecision::Promoted {
                 new_active_id: cand_id,
                 new_active_hash: cand_hash,
@@ -365,11 +463,13 @@ impl RsiIgnitionHarness {
         parent_hash: String,
         provocation: String,
         provocation_hash: String,
-        attestation: HarnessAttestation,
+        attestation: Option<HarnessAttestation>,
         candidate_form_id: Option<String>,
         candidate_hash: Option<String>,
         verify_admitted: bool,
         asm_fixed_point_passed: Option<bool>,
+        epoch_budget_split: u64,
+        epoch_budget_spent: u64,
         reason: String,
     ) -> RsiEpochRecord {
         let rec = RsiEpochRecord {
@@ -383,6 +483,10 @@ impl RsiIgnitionHarness {
             candidate_hash,
             verify_admitted,
             asm_fixed_point_passed,
+            epoch_budget_split,
+            epoch_budget_spent,
+            root_budget_remaining: self.attention.root_remaining(),
+            i6_conserved: self.attention.is_i6_conserved(),
             decision: RsiDecision::RolledBack {
                 active_id: parent_form_id,
                 reason,
@@ -518,5 +622,96 @@ mod tests {
             "A7.2 must block promotion of Deferred forms"
         );
         assert_eq!(harness.active().form_id, genesis.form_id);
+    }
+
+    #[test]
+    fn rsi_refuses_verified_candidate_with_open_obligations() {
+        let genesis = make_genesis();
+        let genesis_clone = genesis.clone();
+
+        let cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
+            "rsi-open-obl",
+            move |_, _| {
+                let mut child = derive_form(
+                    &genesis_clone,
+                    "premature-verified",
+                    Some(Payload {
+                        ops: vec![Op::Emit {
+                            text: "claims verified while obligations open".into(),
+                        }],
+                    }),
+                );
+                child.proof_status = ProofStatus::Verified;
+                child.open_obligations = vec!["I6: budget conservation".into()];
+                child.with_canonical_hash().to_pretty_json()
+            },
+        )));
+
+        let mut harness = RsiIgnitionHarness::new(genesis.clone(), cap, None).unwrap();
+        let rec = harness.run_epoch("propose-with-open-obligations").unwrap();
+        assert!(
+            !rec.verify_admitted,
+            "verify_strict must refuse Verified forms with unresolved obligations"
+        );
+        assert!(
+            matches!(rec.decision, RsiDecision::RolledBack { ref reason, .. } if reason.contains("unresolved obligations")),
+            "must block promotion when open_obligations is non-empty, got {:?}",
+            rec.decision
+        );
+        assert!(rec.i6_conserved);
+        assert_eq!(harness.active().form_id, genesis.form_id);
+    }
+
+    #[test]
+    fn rsi_enforces_s05_fixed_budget_and_traps_eoverbudget_when_exhausted() {
+        let genesis = make_genesis();
+        let genesis_clone = genesis.clone();
+
+        let cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
+            "rsi-budget",
+            move |_, _| {
+                let mut child = derive_form(
+                    &genesis_clone,
+                    "budget-step",
+                    Some(Payload {
+                        ops: vec![Op::Emit {
+                            text: "bounded step".into(),
+                        }],
+                    }),
+                );
+                child.proof_status = ProofStatus::Verified;
+                child.with_canonical_hash().to_pretty_json()
+            },
+        )));
+
+        // Fixed root budget of 40 ticks, 30 ticks per epoch.
+        // Epoch 1 splits 30, spends ~15, dissolves ~15 -> ~25 ticks remaining.
+        // Epoch 2 requests 30 -> Opcode::Split traps EOverBudget BEFORE INVOKE.
+        let mut harness = RsiIgnitionHarness::new(genesis.clone(), cap, None)
+            .unwrap()
+            .with_budget(40, 30);
+
+        let r1 = harness.run_epoch("epoch-1").unwrap();
+        assert!(matches!(r1.decision, RsiDecision::Promoted { .. }));
+        assert!(r1.attestation.is_some());
+        assert_eq!(r1.epoch_budget_split, 30);
+        assert!(r1.epoch_budget_spent > 0 && r1.epoch_budget_spent <= 30);
+        assert!(r1.i6_conserved);
+        assert!(harness.attention_pool().is_i6_conserved());
+
+        let r2 = harness.run_epoch("epoch-2-over-budget").unwrap();
+        assert!(
+            r2.attestation.is_none(),
+            "EOverBudget must trap before invoking the LLM capability"
+        );
+        assert_eq!(r2.epoch_budget_split, 0);
+        assert_eq!(r2.epoch_budget_spent, 0);
+        assert!(r2.i6_conserved);
+        assert!(
+            matches!(r2.decision, RsiDecision::RolledBack { ref reason, .. } if reason.contains("EOverBudget")),
+            "expected EOverBudget rollback, got {:?}",
+            r2.decision
+        );
+        assert!(harness.attention_pool().is_i6_conserved());
     }
 }

@@ -35,17 +35,18 @@ A compilable, testable Rust implementation that:
    and `S-03`'s substitutive BLAKE3 `digest` contract).
 6. Pairs with [`../ignis0-asm/`](../ignis0-asm/) (the 18 KB zero-OS
    pure x86-64 Multiboot 1 ignition appliance) via A9.4 cross-substrate
-   verification (`asm-verify`), a proof-gated RSI ignition harness
-   (`rsi-demo`), and the `IGRD` v1 Multiboot initrd packager
-   (`pack-appliance`).
+   verification (`asm-verify`), a budget-bounded proof-gated RSI harness
+   (`rsi-demo`, enforcing `S-05` `Opcode::Split` + `verify_strict`), a
+   controlled held-out allocator benchmark with an independent `I6`/`I7`
+   conservation checker (`bench-allocator`), and the `IGRD` v1 Multiboot
+   initrd packager (`pack-appliance`).
 
 ## What this is *not*
 
-- A production self-hosting habitat. Several opcodes still return
-  stage-0 IL-defined traps because their habitat Forms are not yet
-  bound at boot: `APPEND` traps `EStale` (no weave log), `SPLIT`
-  traps `EOverBudget` (no attention allocator), and `BINDSLOT`
-  traps `EUnauthorised` (no kernel mutation cap in stage-0).
+- A production self-hosting habitat. Without an attached stage-0
+  `AttentionPool`, `SPLIT` preserves its bootstrap `EOverBudget` trap;
+  `APPEND` traps `EStale` (no weave log) and `BINDSLOT` traps
+  `EUnauthorised` (no kernel mutation cap in stage-0).
 - An s-expression compiler for `kernel/forms/S-01..S-11.form`.
   `parser::parse_form_lines` reads line-oriented scaffold text;
   compiling the prose s-expression seed Forms and resolving
@@ -74,7 +75,8 @@ cd ignis0
 cargo test                                           # full test suite
 cargo run -- fixed-point                             # A9.3 verdict
 cargo run -- asm-verify --asm ../ignis0-asm/build/ignis0-asm  # A9.4 Rust <-> x86-64 parity
-cargo run -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # proof-gated RSI loop demo
+cargo run -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # S-05 budget-bounded RSI gating demo
+cargo run -- bench-allocator [--policy-json <file>]           # S-05 vs FIFO held-out & independent I6 checker
 cargo run -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd  # pack Multiboot initrd
 cargo run -- pretty-print ../kernel/forms/helpers/canon-normalise.form
 cargo run -- version
@@ -106,7 +108,9 @@ refuses any envelope whose hash does not match, whose parents are not
 in the ledger, whose `proof_status` is `invalid`, or whose payload uses
 a capability the envelope does not declare. Verified forms run in full
 mode; deferred forms run in restricted mode (observable-only ops);
-invalid forms are denied at the gate.
+invalid forms are denied at the gate. Promotion paths (`RsiIgnitionHarness`)
+additionally use `verify_strict`, which turns non-empty `open_obligations`
+on a `Verified` form into a hard rejection rather than a warning.
 
 The `derive` subcommand produces a child envelope whose `form_id` and
 hash are deterministic functions of the parent — re-running `derive`
@@ -134,19 +138,20 @@ ignis0/
     lib.rs              # public API
     value.rs            # Value, Hash, TrapKind
     opcode.rs           # the 35 opcode variants
-    exec.rs             # ExecState + small-step interpreter (CALL/RET)
+    exec.rs             # ExecState + small-step interpreter (CALL/RET/SPLIT)
     store.rs            # in-memory + persistent HAMT substance stores (S-03)
     registry.rs         # content-addressed FormRegistry + slot store
     capability.rs       # CapabilityRegistry + builtin GPU/inference caps
     asm_harness.rs      # zero-HTTP assembler LLM backend + A9.4 cross-substrate verifier
-    rsi_harness.rs      # proof-gated RSI ignition loop over assembler harness
+    rsi_harness.rs      # S-05 budget-bounded, verify_strict-gated RSI ignition loop
+    attention_experiment.rs # stage-0 S-05 AttentionPool + held-out benchmark + independent I6/I7 checker
     appliance.rs        # IGRD v1 Multiboot initrd packager (IGSB seed + ASMB .asmbin)
     parser.rs           # line-oriented scaffold parser (pre-wire)
     wire.rs             # byte-exact wire codec
     pretty.rs           # Vec<Opcode> → scaffold source text
     fixed_point.rs      # A9.3 three-level check harness
     envelope.rs         # FormEnvelope (derivation-gating control plane)
-    verify.rs           # envelope verifier + Ledger
+    verify.rs           # envelope verifier (verify + verify_strict) + Ledger
     runner.rs           # envelope runner (Full/Restricted/Denied modes)
     derive.rs           # derive child envelopes from parents
     main.rs             # CLI

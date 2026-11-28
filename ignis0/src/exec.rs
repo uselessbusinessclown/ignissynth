@@ -144,6 +144,9 @@ pub struct Interpreter<'a> {
     /// Capability registry for INVOKE dispatch. `None` means every
     /// INVOKE traps `ENotHeld`.
     pub cap_registry: Option<Arc<CapabilityRegistry>>,
+    /// Optional stage-0 `S-05` `I6`-conserving attention budget pool.
+    /// `None` preserves the bootstrap behaviour where `SPLIT` traps `EOverBudget`.
+    pub attention: Option<&'a mut crate::attention_experiment::AttentionPool>,
     /// Maximum call depth. A trap fires when CALL would exceed
     /// this. Keeps runaway recursion bounded in the scaffold.
     pub max_call_depth: usize,
@@ -155,6 +158,7 @@ impl<'a> Interpreter<'a> {
             store,
             registry: None,
             cap_registry: None,
+            attention: None,
             max_call_depth: 256,
         }
     }
@@ -168,6 +172,17 @@ impl<'a> Interpreter<'a> {
     /// Attach a capability registry so INVOKE can dispatch to Rust backends.
     pub fn with_cap_registry(mut self, reg: Arc<CapabilityRegistry>) -> Self {
         self.cap_registry = Some(reg);
+        self
+    }
+
+    /// Attach a stage-0 `S-05` attention budget pool so `SPLIT` divides a
+    /// fixed root budget under `I6` conservation instead of unconditionally
+    /// trapping `EOverBudget`.
+    pub fn with_attention(
+        mut self,
+        pool: &'a mut crate::attention_experiment::AttentionPool,
+    ) -> Self {
+        self.attention = Some(pool);
         self
     }
 
@@ -542,15 +557,39 @@ impl<'a> Interpreter<'a> {
             // SPLIT (budget) → (AttId)
             // IL.md: call S-05.split(current_attention, budget);
             //         trap EOVERBUDGET if disallowed.
-            // Stage-0: no attention allocator — all splits are EOVERBUDGET.
+            // Stage-0: if an `AttentionPool` is attached, carve `budget` from
+            // the root pool under strict I6 conservation and push `AttId`;
+            // otherwise preserve bootstrap fallback (`EOverBudget`).
             Opcode::Split => {
-                match s.stack.pop() {
-                    Some(_) => {}
+                let budget_val = match s.stack.pop() {
+                    Some(v) => v,
                     None => {
                         return StepResult::Trapped(TrapKind::type_mismatch("SPLIT: empty stack"))
                     }
+                };
+                match self.attention.as_deref_mut() {
+                    None => StepResult::Trapped(TrapKind::EOverBudget),
+                    Some(pool) => {
+                        let budget = match budget_val {
+                            Value::Nat(n) => match u64::try_from(n) {
+                                Ok(b) => b,
+                                Err(_) => return StepResult::Trapped(TrapKind::EOverBudget),
+                            },
+                            _ => {
+                                return StepResult::Trapped(TrapKind::type_mismatch(
+                                    "SPLIT expected Nat budget",
+                                ))
+                            }
+                        };
+                        match pool.split(budget) {
+                            Ok(att_id) => {
+                                s.stack.push(Value::Hash(att_id));
+                                StepResult::Step
+                            }
+                            Err(trap) => StepResult::Trapped(trap),
+                        }
+                    }
                 }
-                StepResult::Trapped(TrapKind::EOverBudget)
             }
 
             // ---- Trap ----
