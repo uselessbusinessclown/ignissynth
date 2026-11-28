@@ -21,48 +21,40 @@ A compilable, testable Rust implementation that:
    the first. Each indirect level is registered through
    `FormRegistry::register_wire` and produces a call chain
    whose observed frame depth matches the expected 2 / 3.
-3. Implements the byte-exact Form wire codec (`src/wire.rs`)
+3. Implements the byte-exact `ISF1` Form wire codec (`src/wire.rs`)
    per `IL.md` § "Byte-exact wire grammar (v1)": encode +
    decode, round-trip over all 35 opcodes, 7 Value variants,
    and 11 TrapKind variants.
-4. Provides a capability dispatch table (`src/capability.rs`)
-   with a `CapabilityInvoker` trait, built-in GPU and inference
-   caps, and env-configured registration — the stage-0 substrate
-   side of `INVOKE`.
-5. Uses BLAKE3 for substance hashing (matching S-03's
-   content-addressing contract).
-6. Provides an in-memory substance store that satisfies the
-   abstract S-03 behaviour for the fixed-point check's needs.
+4. Provides a capability dispatch table (`src/capability.rs` +
+   `src/asm_harness.rs`) with a `CapabilityInvoker` trait, built-in
+   GPU compute (`Compute/gpu/v1`), HTTP inference (`Synthesis/infer/v1`),
+   and zero-HTTP pure-assembly / bare-metal serial inference
+   (`Synthesis/infer-asm/v1`) with BLAKE3 `HarnessAttestation` receipts.
+5. Implements both an in-memory `SubstanceStore` and a persistent
+   HAMT `TrieStore` (`src/store.rs`, matching `kernel/types/Trie.md`
+   and `S-03`'s substitutive BLAKE3 `digest` contract).
+6. Pairs with [`../ignis0-asm/`](../ignis0-asm/) (the 18 KB zero-OS
+   pure x86-64 Multiboot 1 ignition appliance) via A9.4 cross-substrate
+   verification (`asm-verify`), a proof-gated RSI ignition harness
+   (`rsi-demo`), and the `IGRD` v1 Multiboot initrd packager
+   (`pack-appliance`).
 
 ## What this is *not*
 
-- A production stage-0 substrate. Several opcodes return
-  IL-defined traps that reflect stage-0 constraints rather
-  than full behaviour: `APPEND` traps `EStale` (no weave log),
-  `SPLIT` traps `EOverBudget` (no attention allocator), and
-  `BINDSLOT` traps `EUnauthorised` (no kernel mutation
-  capability in the stage-0 cap_view). These are spelled out
-  in-code and tested; they unblock when the matching habitat
-  substances land.
-- A full canonical-parser load path from sealed substances.
-  `PARSEFORM` validates wire bytes via `decode_form` and
-  reseals them as a `ParsedForm/v1` cell, but the
-  "`PARSEFORM` → `S-03.read` → decode" chain that a real
-  ignition would use still goes through an explicit
-  `FormRegistry::register_wire` call rather than resolving
-  from the substance store. The micro-S-07 wrapper in
-  `fixed_point.rs` is a stage-0 stand-in for the real
-  `S-07/execute`, not a replacement for it.
-- A persistent substance store. `SubstanceStore` is a
-  `HashMap`; the persistent hash-array-mapped trie per
-  S-03 lands in v0.2.5-ignis0-store (blocked on
-  `kernel/types/Trie.md`).
-- A proof checker. Step 4 of the ignition sequence
-  (`IGNITION-BOOTSTRAP.md` § Step 4) is not yet implemented.
-- A ten-step ignition sequence. Only Step 2 (the fixed-point
-  check) has a concrete implementation.
-- Signed or verified. The S-08 inspection record check is a
-  stub.
+- A production self-hosting habitat. Several opcodes still return
+  stage-0 IL-defined traps because their habitat Forms are not yet
+  bound at boot: `APPEND` traps `EStale` (no weave log), `SPLIT`
+  traps `EOverBudget` (no attention allocator), and `BINDSLOT`
+  traps `EUnauthorised` (no kernel mutation cap in stage-0).
+- An s-expression compiler for `kernel/forms/S-01..S-11.form`.
+  `parser::parse_form_lines` reads line-oriented scaffold text;
+  compiling the prose s-expression seed Forms and resolving
+  `$$BLAKE3$$` placeholders in `manifest.json` into `IGSB` wire
+  bundles is the `v0.5.0-build` milestone.
+- A full `S-08` proof checker or ten-step ignition loader. Step 2
+  (A9.3 fixed-point check) and A9.4 cross-substrate verification are
+  live; Step 4 (`S-08` proof walker) and Step 5 (K-of-N Ed25519
+  inspection signature checks) remain pending.
 
 ## Note on the opcode count
 

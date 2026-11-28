@@ -1,5 +1,15 @@
 # Glossary
 
+- **Appliance initrd (`IGRD` v1)** — A single 64-byte-aligned Multiboot 1
+  initrd image packed by `ignis0 pack-appliance` containing both a sealed
+  `ISF1` seed wire bundle (`IGSB` v1) and an `.asmbin` quantized Q8_0
+  weights blob (`ASMB` v1/v2). Parsed zero-copy from physical RAM by
+  `ignis0-asm/baremetal/kernel.S` with zero host OS.
+- **Assembler ignition harness** — A zero-OS, zero-HTTP stage-0 substrate
+  and deterministic LLM inference engine written in pure x86-64 assembly
+  (`ignis0-asm/`, or companion engines such as `alesha-pro/llm.asm`),
+  invoked through `Synthesis/infer-asm/v1` under `I7` zero-temperature
+  determinism and BLAKE3 attestation. (`docs/BARE-METAL-ASM-HARNESS.md`)
 - **Attention** — A budgeted, directed focus of a mind on a goal. The
   unit of scheduling in IgnisSynth. (A3)
 - **Axiom** — One of the irreducible statements in `axioms/`. The only
@@ -51,6 +61,11 @@
   no `SYSCALL`. The smallness is load-bearing: S-08's checker reasons
   about every instruction, S-07's runtime implements them all, and
   the inspection-record discharge of S-08 covers them in one sitting.
+- **FormEnvelope** — The stage-0 derivation-gating control plane
+  (`ignis0/src/envelope.rs`, `verify.rs`, `runner.rs`) that gates every
+  candidate synthesis output on canonical BLAKE3 hash integrity, parent
+  lineage, declared capability containment, and `ProofStatus` before
+  execution or RSI promotion.
 - **Habitat** — IgnisSynth itself, considered as an environment for
   minds.
 - **Heartbeat** — The first weave entry hephaistion appends each
@@ -69,14 +84,21 @@
 - **Ignition** — The single moment at which the seed becomes a running
   habitat. The body of the genesis Form (`ignite`, S-01) runs once
   and self-erases its slot.
-- **`ignis0`** — The stage-0 interpreter: an ordinary software
-  artifact (in Rust, OCaml, C, or similar) that implements the
-  35-opcode IL specification outside the habitat. It is the base
-  case of the runtime recursion, named by axiom A9 and specified
-  operationally in `kernel/IGNITION-BOOTSTRAP.md`. Not a Form, not
-  a mind, not an inhabitant — the substrate the habitat runs on,
-  analogous to a CPU. May be replaced post-ignition via
-  checkpoint-and-restart, but never absent from a running habitat.
+- **`ignis0`** — The stage-0 interpreter: an external software artifact
+  (currently implemented in both Rust as `ignis0/` and pure x86-64
+  assembly as `ignis0-asm/`) that implements the 35-opcode IL
+  specification outside the habitat. It is the base case of the runtime
+  recursion, named by axiom A9 and specified operationally in
+  `kernel/IGNITION-BOOTSTRAP.md`. Not a Form, not a mind, not an
+  inhabitant — the substrate the habitat runs on, analogous to a CPU.
+  May be replaced or cross-verified post-ignition via checkpoint-and-swap
+  plus A9.3 fixed-point check (A9.4), but never absent from a running
+  habitat.
+- **`ignis0-asm`** — The 100% pure x86-64 assembly implementation of
+  stage-0 (`ignis0/asm-x86_64/0.1.0`, zero C, zero `libc`), shipping a
+  14 KB static Linux ELF and an 18 KB bootable zero-OS Multiboot 1
+  bare-metal ignition appliance kernel. Cross-verified against Rust
+  `ignis0` by `ignis0 asm-verify`.
 - **Ignition fixed-point check** — The necessary-condition test
   from A9.3 that `ignis0` must pass at ignition: direct execution
   of a canonical Form `F` must agree with execution of S-07

@@ -7,7 +7,7 @@ in a hostile environment.
 
 ## Scope
 
-Two artefacts live in this repo:
+Three artefacts live in this repo:
 
 1. **The IgnisSynth specification** (`kernel/`, `axioms/`, `synthesis/`,
    `breakdown/`, `docs/`) — Markdown, `.form` files, `.proof` files,
@@ -15,40 +15,47 @@ Two artefacts live in this repo:
    Security-relevant bugs here are inconsistencies, ambiguities, or
    contract violations between sections.
 
-2. **The `ignis0` stage-0 substrate** (`ignis0/`) — a Rust crate that
-   implements the IL interpreter described in `kernel/IL.md`. This is
-   *executable* code and has a real attack surface (parser, wire codec,
+2. **The `ignis0` Rust stage-0 substrate** (`ignis0/`) — a Rust crate that
+   implements the IL interpreter, persistent `TrieStore`, `FormEnvelope`
+   gating control plane, RSI harness, and `IGRD` initrd packager. This is
+   *executable* code with a real attack surface (parser, wire codec,
    capability dispatch).
 
-Per axiom A9.2, `ignis0` is an *external* substrate that IgnisSynth
-depends on. It lives in this repo only during the scaffold phase. The
-security posture below applies to both, but the threat model is
-substantially different.
+3. **The `ignis0-asm` pure x86-64 assembly stage-0 substrate** (`ignis0-asm/`)
+   — a zero-C, zero-`libc` 14 KB static Linux ELF and 18 KB bootable
+   Multiboot 1 bare-metal ignition appliance kernel. Its attack surface is
+   intentionally minimal (no OS, no network stack, no filesystem, static
+   BSS tables, strict bounds checks on `ISF1`/`IGRD`/`IGSB`/`ASMB` inputs).
+
+Per axiom A9.2, both `ignis0` and `ignis0-asm` are *external* substrates
+that IgnisSynth depends on. They live in this repo during the scaffold phase.
 
 ## Non-goals for the stage-0 scaffold
 
-`ignis0` v0.x is a research scaffold. The following are **explicitly
-out of scope** and should not be assumed to hold:
+`ignis0` v0.x and `ignis0-asm` v0.1 are research scaffolds. The following
+are **explicitly out of scope** and should not be assumed to hold:
 
-- **No sandboxing.** `ignis0` runs Forms in-process. A malicious Form
-  with the right capabilities can read the file system, make network
-  calls (via the inference cap), and dispatch GPU compute. Do not run
-  Forms you did not author.
-- **No proof checker.** Step 4 of the ignition sequence
-  (`kernel/IGNITION-BOOTSTRAP.md` § Step 4) is not implemented. Sealed
-  substances are content-addressed but not *verified* against an
-  obligation. The `S-08` inspection record check is a stub.
+- **No OS-level sandboxing in `ignis0`.** `ignis0` runs Forms in-process.
+  A malicious Form with the right capabilities can make network calls (via
+  `Synthesis/infer/v1`), invoke local binaries/serial devices (via
+  `Synthesis/infer-asm/v1`), or dispatch GPU compute. Do not run untrusted
+  Forms.
+- **No full `S-08` proof checker.** Step 4 of the ignition sequence
+  (`kernel/IGNITION-BOOTSTRAP.md` § Step 4) is not yet running inside the
+  habitat. `FormEnvelope` (`ignis0/src/verify.rs`) enforces derivation
+  lineage, canonical BLAKE3 hashes, capability containment, and coarse
+  `ProofStatus` gating, while full natural-deduction proof walking awaits
+  `v0.5.0-build`.
 - **No signed substances.** There is no signature step on `S-03.seal`
-  and no signature check on `S-03.read`. Substance hashes only attest
-  to byte content, not to provenance.
-- **No persistent store.** `SubstanceStore` is an in-memory `HashMap`.
-  No on-disk integrity to protect.
+  and no signature check on `S-03.read`. Substance hashes attest to byte
+  content, not provenance.
+- **No durable disk store.** Both `SubstanceStore` (`HashMap`) and
+  `TrieStore` (persistent HAMT with substitutive BLAKE3 digests) live in
+  memory; `ignis0-asm` operates purely in identity-mapped physical RAM.
 - **No multi-tenant isolation.** A single `Interpreter` shares one
-  `CapabilityRegistry` and one `SubstanceStore` across all call frames.
-  A capability invocation can mutate state that a sibling frame later
-  reads.
+  `CapabilityRegistry` and one `Store` across all call frames.
 
-If you need any of these properties, do not use `ignis0` v0.x.
+If you need any of these properties, do not use `ignis0` v0.x in production.
 
 ## Capability threat model
 
@@ -57,52 +64,57 @@ substrate/Form boundary. All non-IL effects flow through it:
 
 | Capability | Descriptor | What it can do | Trust level |
 | --- | --- | --- | --- |
-| `Synthesis/infer/v1` | `ignis0/capability/Synthesis/infer/v1` | HTTP POST to the inference server URL configured by `IGNIS0_INFER_URL` | **Trusted to the URL** — defaults to `http://localhost:11434`, but env-overridable |
-| `Compute/gpu/v1` | `ignis0/capability/Compute/gpu/v1` | Compile and dispatch arbitrary WGSL via wgpu (Vulkan/Metal/DX12/WebGPU) | **Trusted to the GPU driver** — shader bugs can hang or crash the driver |
+| `Synthesis/infer/v1` | `ignis0/capability/Synthesis/infer/v1` | HTTP POST to the inference server URL configured by `IGNIS0_INFER_URL` (`--features infer`) | **Trusted to the URL** — defaults to `http://localhost:11434`, env-overridable |
+| `Synthesis/infer-asm/v1` | `ignis0/capability/Synthesis/infer-asm/v1` | Zero-HTTP dispatch to a local static assembly LLM (`llm.asm`), raw subprocess, or COM1 bare-metal serial appliance; enforces `I7` zero-temperature determinism and records BLAKE3 `HarnessAttestation` | **Trusted to the local binary / serial device** — no network stack; host controls configured paths |
+| `Compute/gpu/v1` | `ignis0/capability/Compute/gpu/v1` | Compile and dispatch arbitrary WGSL via wgpu (`--features gpu`) | **Trusted to the GPU driver** — shader bugs can hang or crash the driver |
 
-Both built-ins are gated behind cargo features (`infer`, `gpu`). With
-neither feature compiled in, `INVOKE` traps `ENotHeld` on every cap;
-that is the most restrictive useful posture for the scaffold.
+### Bare-metal self-modification boundary (`A7` + `A9.4`)
+
+The bare-metal assembler pivot explicitly forbids letting an LLM directly
+patch x86-64 machine code or touch hardware registers at runtime:
+
+- Every LLM synthesis output is treated as an untrusted byte sequence,
+  parsed into a `FormEnvelope`, and gated by `verify::verify` (canonical
+  BLAKE3 hash, parent linkage, declared capabilities, `ProofStatus::Verified`)
+  and optional live `ignis0-asm` A9.4 cross-substrate verification before
+  promotion (`ignis0/src/rsi_harness.rs`).
+- Replacing the stage-0 substrate itself is always an offline atomic
+  checkpoint → swap → A9.3 fixed-point verification → resume per **A9.4**.
 
 ### Trust assumptions
 
 - **Cap registration is privileged.** Anyone who can construct the
   `CapabilityRegistry` (i.e. the host process embedding `ignis0`) can
-  bind any `Hash` to any backend. There is no run-time check that a
-  registered cap matches its canonical descriptor; the host is trusted
-  to register honestly.
-- **`from_env()` reads environment variables.** `CapabilityRegistry::from_env()`
-  and `InferenceConfig::from_env()` read `IGNIS0_INFER_*` env vars. A
-  process that inherits a hostile environment will dispatch to a
-  hostile inference server. Not for production use.
+  bind any `Hash` to any backend.
+- **`from_env()` reads environment variables.** `InferenceConfig::from_env()`
+  and `AsmHarnessConfig::from_env()` read `IGNIS0_*` env vars. A process
+  inheriting a hostile environment will dispatch to attacker-controlled
+  endpoints or binaries.
 - **CapId stability is a hard interface.** The BLAKE3 hashes of the
-  descriptor strings in `ignis0/src/capability.rs` are part of the
-  ABI: every Form that pushes them at an `INVOKE` site depends on
-  them. Changing a descriptor string is a breaking change.
+  descriptor strings in `capability.rs` and `asm_harness.rs` are part of
+  the ABI. Changing a descriptor string is a breaking change.
 
 ### What `INVOKE` does NOT do
 
-- It does not check that the caller "holds" the capability in any
-  meaningful sense beyond `cap_view.contains(c)`. There is no
-  delegation, no expiration, no audit trail.
-- It does not rate-limit. A Form in a tight loop can saturate the
-  inference server.
-- It does not isolate one Form's `INVOKE` from another's. A capability
-  backend that mutates global state (e.g. a stateful inference session)
-  will leak between Forms.
+- It does not enforce delegation trees, expiration, or rate limits at
+  stage-0 beyond `cap_view.contains(c)`.
+- It does not isolate stateful external capability backends between sibling
+  frames (though `Synthesis/infer-asm/v1` defaults to stateless, greedy,
+  bit-exact deterministic invocations).
 
-These gaps are tracked under the **Substrate Hardening** milestone.
+## Wire codec & Multiboot initrd attack surface
 
-## Wire codec attack surface
-
-`ignis0/src/wire.rs` decodes byte-exact Form representations into
-`Opcode` and `Value` trees. It must not panic on adversarial input — a
-panic in `decode_form` would abort the host process. The current test
-suite covers all 35 opcodes and 11 trap kinds round-trip; there is **no
-fuzzing**. Adding a fuzz harness is tracked at #14.
-
-If you find a panic on adversarial input, report it as a security issue
-(see "Disclosure" below) rather than a normal bug.
+- **`ignis0/src/wire.rs`** decodes `ISF1` Form bytes and is backed by the
+  `cargo-fuzz` harness under `ignis0/fuzz/` (`decode_form`, `parse_form_lines`)
+  plus 1,024-form randomized round-trip tests in `ignis0/tests/wire.rs`.
+- **`ignis0-asm/core/il_vm.S` & `core/initrd.S`** run in ring 0 on bare
+  metal with zero dynamic allocation; every ULEB128 read, opcode fetch,
+  stack/local index, `IGRD` slice offset/length, and `ASMB` weight-matrix
+  bound is checked against the module's physical bounds before dereferencing.
+  Note that `ignis0-asm` trusts the Multiboot bootloader to supply an
+  uncorrupted initrd and does not yet verify trailing BLAKE3 hashes inside
+  assembly (BLAKE3 verification is performed by `ignis0` during packing and
+  A9.4 cross-checks).
 
 ## Disclosure
 

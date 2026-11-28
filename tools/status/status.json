@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-06-23T23:38:21Z",
-  "generated_from_commit": "d150266",
+  "generated_at": "2026-11-28T14:42:55Z",
+  "generated_from_commit": "d45e95b",
   "seed": {
     "version": "0.1.1-pre-ignition"
   },
@@ -150,9 +150,19 @@
         "tag": "v0.3.0-build-int",
         "status": "done",
         "raw": "✓ done (`a130590`)"
+      },
+      {
+        "tag": "v0.3.1-asm-harness",
+        "status": "done",
+        "raw": "✓ done (`5c33778`)"
+      },
+      {
+        "tag": "v0.3.2-bm-appliance",
+        "status": "done",
+        "raw": "✓ done (`d45e95b`)"
       }
     ],
-    "done": 9,
+    "done": 11,
     "blocked": 0,
     "other": 0
   },

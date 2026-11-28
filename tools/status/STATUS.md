@@ -3,8 +3,8 @@
 > **Generated artifact.** Do not edit by hand. Regenerate with:
 > `bash tools/status/build-status.sh`
 >
-> Generated at: `2026-06-23T23:38:21Z`
-> From commit:  `d150266`
+> Generated at: `2026-11-28T14:42:55Z`
+> From commit:  `d45e95b`
 >
 > This page is the single source for repo status numbers. Other
 > docs (READMEs, ROADMAP narrative) should link here rather than
@@ -95,8 +95,10 @@ Total invariants in `synthesis/INVARIANTS.md`: **12**
 | `v0.3.0-compute` | ✓ done (`d28b466`) — landed out of order; schedule above is corrected |
 | `v0.3.0-envelope+ci` | ✓ done (`e954a27`) |
 | `v0.3.0-build-int` | ✓ done (`a130590`) |
+| `v0.3.1-asm-harness` | ✓ done (`5c33778`) |
+| `v0.3.2-bm-appliance` | ✓ done (`d45e95b`) |
 
-**Milestone summary:** 9 done · 0 blocked · 0 other
+**Milestone summary:** 11 done · 0 blocked · 0 other
 
 ## Drift detected
 

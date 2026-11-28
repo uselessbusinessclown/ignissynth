@@ -310,26 +310,26 @@ posts when something it cannot handle occurs.
 
 ## Reference stage-0 status
 
-As of `v0.1.0-pre-ignition`: no reference `ignis0` exists.
-This document specifies the contract; the implementation is a
-post-v0.1.0 deliverable with its own milestone schedule in a
-separate repository.
+Two stage-0 implementations currently live in this repository during the
+scaffold phase and are continuously cross-verified under **Axiom A9.4**:
 
-The recommended first `ignis0` is written in Rust because:
-- Rust has strong determinism guarantees (no uninitialised
-  memory reads, predictable panic semantics).
-- Rust has well-maintained BLAKE3 and Ed25519 implementations.
-- Rust's type system can express the substance-type layouts
-  in `kernel/types/SCHEMA.md` directly.
-- The IgnisSynth project has no preference for Rust over any
-  other language; Rust is named here as a practical suggestion
-  and nothing in this document binds stage-0 to it.
+1. **`ignis0/rust/0.3.0-compute`** (`ignis0/`) — implements all 35 IL
+   opcodes, persistent HAMT `TrieStore` (`S-03`), byte-exact `ISF1` wire
+   codec, all three A9.3 fixed-point levels, `FormEnvelope` derivation
+   gating, zero-HTTP `Synthesis/infer-asm/v1` assembler harness dispatch,
+   proof-gated RSI ignition loop, and `IGRD` v1 Multiboot initrd packager.
+2. **`ignis0/asm-x86_64/0.1.0`** (`ignis0-asm/`) — 100% pure x86-64 GNU
+   assembly (zero C, zero Rust, zero `libc`) shipping both a 14 KB static
+   Linux ELF and an 18 KB bootable **zero-OS Multiboot 1 bare-metal
+   ignition appliance** (64-bit Long Mode, 2 MiB huge pages, AVX2/FMA/F16C,
+   `ISF1` wire IL VM, A9.3 3-level fixed-point check, `IGRD`/`IGSB`/`ASMB`
+   Multiboot initrd parser, and live AVX2 `Q8_0` GEMV argmax). See
+   `docs/BARE-METAL-ASM-HARNESS.md`.
 
-A stage-0 implementation in Python or OCaml or Zig is equally
-acceptable. What is not acceptable is a stage-0 that depends
-on non-deterministic features of its host language, or one
-that cannot produce the resolved manifest in Step 1, or one
-that fails the canonical fixed-point check in Step 2.
+The IgnisSynth project has no preference for one host language over
+another; any stage-0 implementation that honors `I7` determinism,
+produces resolved hashes in Step 1, and passes the canonical A9.3
+fixed-point check in Step 2 (and A9.4 cross-substrate parity) qualifies.
 
 ## What stage-0 does *not* do
 

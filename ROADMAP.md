@@ -403,15 +403,28 @@ the habitat self-hosts. It has its own version line.
 | v0.3.0-compute      | Capability dispatch table, builtin GPU compute cap, builtin inference cap, env-configured registry (`capability.rs`, CLI extensions) | ✓ done (`d28b466`) — landed out of order; schedule above is corrected |
 | v0.3.0-envelope+ci  | `FormEnvelope` (derivation-gated execution control plane: `ignis0/src/envelope.rs`, `derive.rs`, `runner.rs`, `verify.rs`), CALLI opcode (0x22) closing the READSLOT+CALL drift, cargo-fuzz scaffold for parser + wire codec, `CONTRIBUTING.md`, `SECURITY.md` (capability threat model), reproducibility-CI smoke job + `--locked` discipline. Landed via PR #18. | ✓ done (`e954a27`) |
 | v0.3.0-build-int    | Build-integrity hardening on top of #18: stable-rustc 1.94 fixes (`Hash` type-alias call sites, `Opcode` PartialEq/Eq, exhaustive match on `EvalVerdict`, doctest fences in `parser.rs`), wgpu 0.20.1 API drift fixes (`DeviceExt`, `compilation_options`), newer-clippy lint cleanup (`is_some_and`, `is_empty`, `div_ceil`, wildcard-in-or), proof-lint Verdict markers on the seven proofs that lacked them, and CI manifest-key `seed_forms`→`forms` correction. PRs #19 + #21. | ✓ done (`a130590`) |
+| v0.3.1-asm-harness  | Bare-metal assembler ignition pivot: pure x86-64 GNU assembly stage-0 substrate `ignis0-asm/` (14 KB static zero-libc ELF + 18 KB Multiboot 1 bare-metal kernel with 64-bit Long Mode, 2 MiB huge pages, AVX2/FMA/F16C, COM1/VGA, `ISF1` IL VM, A9.3 3-level check, Q8_0 AVX2 dot kernel), zero-HTTP `Synthesis/infer-asm/v1` capability (`asm_harness.rs`), A9.4 Rust ↔ x86-64 cross-substrate verifier (`ignis0 asm-verify`), proof-gated RSI loop (`rsi_harness.rs` / `ignis0 rsi-demo`), and research spec (`docs/BARE-METAL-ASM-HARNESS.md`). | ✓ done (`5c33778`) |
+| v0.3.2-bm-appliance | Zero-OS Multiboot 1 ignition appliance: `ignis0-asm/core/initrd.S` + `baremetal/kernel.S` parse `IGRD` v1 Multiboot initrds (or standalone `IGSB`/`ASMB` modules) directly in physical RAM, execute sealed `ISF1` seed wire bundles in-place, run live AVX2 Q8_0 GEMV argmax over `.asmbin` weights, and expose COM1 REPL (`fp`/`seed`/`weights`/`ignite`/`simd`/`halt`); paired with Rust `ignis0/src/appliance.rs` (`ignis0 pack-appliance`) and verified live in QEMU with zero host OS. | ✓ done (`d45e95b`) |
 
-When v0.2.5 lands, ignis0 is feature-complete against the
-contract in `kernel/IGNITION-BOOTSTRAP.md`, and v0.3.0-simulation
-no longer needs to defer "build an interpreter" as a separate
-problem — it *is* ignis0.
+With `v0.2.5-ignis0-store`, `v0.3.1-asm-harness`, and `v0.3.2-bm-appliance`
+all landed, IgnisSynth now has **two independent, cross-verified stage-0
+substrates** (`ignis0/rust` and `ignis0/asm-x86_64`), including a real
+18 KB zero-OS bare-metal bootable ignition appliance.
 
-**Audit observations from the Rust component review** (commits
-`cdeeb2e`..`7567c7a`, incorporating the `claude/nice-brahmagupta`
-merges `48e2197` / `9b48f9c`):
+### Bare-metal assembler ignition pivot & project re-evaluation
+
+Re-evaluating the entire repository after the `ignis0-asm` pivot clarifies
+what is already complete versus what actually blocks `v1.0.0-ignition`:
+
+| Area | Current State | Honest Assessment |
+|---|---|---|
+| **Constitution & Primary Seed (`S-01..S-11`)** | 10 axioms (`A0..A9`), 12 invariants (`I1..I12`), 11/11 breakdowns, 11/11 `.form` encodings, 11/11 `.proof` files (70 obligations), 104-entry `lemma-library.md`, full type schemas (`SCHEMA`, `Records`, `Trie`, `Treap`, `Forest`) | Complete at specification level. |
+| **Helper Forms (`v0.2.0-helpers`)** | 28 `.form` files, **231/231 helper slots encoded** (`STUBS.md` `| pending` now contains only 4 non-exempt helper `.proof` artifacts, zero unencoded slots) | Helper encoding is functionally done; only 4 helper `.proof` artifacts remain. |
+| **Stage-0 Substrates (`ignis0` + `ignis0-asm`)** | 35/35 IL opcodes, persistent HAMT `TrieStore`, `FormEnvelope` gate, zero-HTTP `Synthesis/infer-asm/v1`, `RsiIgnitionHarness`, `IGRD` appliance packager, 18 KB zero-OS Multiboot 1 kernel booted in QEMU, 147 Rust tests + A9.4 cross-substrate CI | Ready to act as the ignition appliance substrate. |
+| **Critical Path to `v1.0.0-ignition`** | 1. S-expression `.form` compiler/sealer (`v0.5.0-build`) to compile `S-01..S-11` + 28 helpers into canonical `ISF1` wire bytes and pack them into `IGSB` inside an `IGRD` initrd.<br>2. Stage-4 simulation harness (`v0.3.0-simulation`) + 4 remaining helper `.proof` files.<br>3. Full bare-metal Q8_0 transformer forward pass + APIC SMP (or hybrid BIOS+UEFI ISO pairing `ignis0-baremetal.elf` with a `llm.asm` `.asmbin` appliance).<br>4. K-of-N Ed25519 human inspection ceremony (`v0.4.0-inspection`). | The **s-expression sealer (`v0.5.0-build`)** is now the single highest-leverage milestone: once `S-01..S-11` compile to `ISF1` bytes, the real seed can boot directly inside the 18 KB zero-OS appliance. |
+
+**Audit observations from the Rust & x86-64 substrate review** (commits
+`cdeeb2e`..`d45e95b`):
 
 - **35/35 opcode variants enumerated** in `ignis0/src/opcode.rs`
   (34 at the v0.1.0 freeze, plus post-freeze `CALLI`). The IL.md
@@ -419,42 +432,18 @@ merges `48e2197` / `9b48f9c`):
   "Thirty-five exactly" and CI enforces the string.
 - **`Opcode::Invoke` gained an `n: u32` immediate** as part of
   v0.3.0-compute's capability dispatch. The wire codec
-  (v0.2.2-ignis0-wire) has been resynchronised in this iteration
-  to encode/decode INVOKE with a ULEB128 argument count; a prior
-  iteration commit that did the same work was dropped during a
-  concurrent rebase and has been reapplied.
-- **CALL/RET implemented** via `FormRegistry` (hash → loaded
-  Form) and `Frame` stack in `ExecState`. This unblocks A9.3's
-  indirect cases at the interpreter level.
-- **`FormRegistry::register_wire(name, bytes)`** bridges
-  v0.2.2 and v0.2.3: decode the Form from canonical bytes,
-  compute BLAKE3, build a `LoadedForm`, register it. Unit-tested
-  against the canonical F round-trip and against malformed
-  input. This is the single entry point the v0.2.3 indirect
-  fixed-point harness will thread Forms through.
-- **Capability dispatch** is built on `CapabilityRegistry`
-  (trait-object `CapabilityInvoker`) with built-in GPU compute
-  and inference capabilities. These are *stage-0 substrate*
-  capabilities, not habitat capabilities — they make ignis0
-  useful as a minimal compute host without crossing A9.4 (the
-  seed's cap_view remains entirely separate).
-- Borrowed-store design remains intact post-merge; CALL/RET
-  share the store across frames.
-- `JMPZ` polarity still matches IL.md (branches on false).
-- **Compile + CI verified** on stable rustc 1.94 with wgpu
-  0.20.1 (resolved by `cargo generate-lockfile` at CI time).
-  Local `cargo fmt --all --check && cargo clippy --all-targets
-  --all-features -- -D warnings && cargo test` exits 0 (117
-  tests pass across the lib + envelope + fixed-point + opcode
-  + wire suites); `cargo run -- fixed-point` reports
-  `PASS Nat(43)` on all three A9.3 levels. The proof-check and
-  helper-catalogue CI jobs are also green on `main` after the
-  build-integrity fixes from PRs #19 and #21.
-- **Drift check**: no drift between `ignis0/src/exec.rs` and
-  `kernel/IL.md` for the implemented opcodes. `wire.rs` and
-  IL.md's wire-grammar table both now carry the ULEB128 `n`
-  on INVOKE, and the post-freeze `CALLI` (0x22) is enumerated
-  in both opcode.rs and the wire codec.
+  (v0.2.2-ignis0-wire) encodes/decodes INVOKE with a ULEB128 argument count.
+- **CALL/RET/CALLI implemented** in both Rust `ignis0` (`FormRegistry` +
+  `Frame` stack) and pure x86-64 `ignis0-asm` (`core/il_vm.S` static BSS
+  tables), cross-verified over live `ISF1` wire chains by `ignis0 asm-verify`.
+- **Capability dispatch** supports `Compute/gpu/v1` (wgpu),
+  `Synthesis/infer/v1` (HTTP), and zero-HTTP `Synthesis/infer-asm/v1`
+  (`llm.asm` CLI, raw subprocess, COM1 bare-metal serial, and deterministic
+  mock) with `I7` zero-temperature enforcement and BLAKE3 `HarnessAttestation`.
+- **Compile + CI verified**: six CI jobs green on `main` (`ignis0`,
+  `reproducibility-check`, `ignis0-asm`, `proof-check`, `helpers-check`,
+  `status-dashboard`); 147 Rust tests pass; `ignis0-baremetal.elf` +
+  `ignis-appliance.initrd` boot verified live in QEMU with zero host OS.
 
 ### v0.3.0-simulation: run Stage 4 against the encoded seed
 
@@ -473,15 +462,10 @@ Done when:
    harness bug (re-synthesize the harness).
 4. Trial records are sealed and referenced from the manifest.
 
-This stage requires a working interpreter for the IL outside
-the habitat (to actually run the harness). That interpreter is
-**ignis0** (see the ignis0 milestone track above). ignis0 has
-now reached v0.2.4 (full opcode coverage: all 34 opcodes then
-defined return IL-defined outcomes; no `NotImplemented` in any
-step path) plus the post-freeze `CALLI` (opcode `0x22`, indirect
-call), bringing total opcode coverage to 35/35. The remaining
-gate before v0.3.0 is v0.2.5-ignis0-store (persistent trie,
-depends on `kernel/types/Trie.md`).
+Both stage-0 interpreters (`ignis0` Rust with persistent `TrieStore` and
+`ignis0-asm` pure x86-64) are now in place; `v0.3.0-simulation` is
+unblocked on the interpreter side and awaits the s-expression-to-`ISF1`
+seed compiler (`v0.5.0-build`) to feed `S-01..S-11` directly into the VM.
 
 ### v0.4.0-inspection: sign the inspection record
 

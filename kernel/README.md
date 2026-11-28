@@ -16,70 +16,50 @@ kernel/
   IL.md                                # 35-opcode Form intermediate language
   PROOF.md                             # 12 sorts, 17 term constructors, 30-rule table
   SIMULATION.md                        # Stage 4 simulation harness specification
+  IGNITION-BOOTSTRAP.md                # Operational contract for stage-0 substrates (A9)
+  lemma-library.md                     # 104-entry abstract-model lemma library
   manifest.json                        # the seed manifest — binds everything
   types/
-    SCHEMA.md                          # substance byte layouts
+    SCHEMA.md                          # core substance byte layouts
+    Records.md                         # structured record schemas
+    Trie.md                            # persistent HAMT layout (S-03)
+    Treap.md                           # persistent treap layout (S-02)
+    Forest.md                          # persistent attention forest layout (S-05)
   forms/
     S-01-ignite.form                   # primary Forms (encoded against IL.md)
     S-01-ignite.proof                  # proof artifacts (against PROOF.md)
-    S-02-cap-registry.form
-    S-02-cap-registry.proof
-    S-03-substance-store.form
-    S-03-substance-store.proof
-    S-04-weave-log.form
-    S-04-weave-log.proof
-    S-05-attention-alloc.form
-    S-05-attention-alloc.proof
-    S-06-intent-match.form
-    S-06-intent-match.proof
-    S-07-form-runtime.form
-    S-07-form-runtime.proof
-    S-08-proof-checker.form
-    S-08-proof-checker.proof
+    ...                                # S-02..S-11 .form and .proof pairs
     S-08-proof-checker.inspection-record.md  # bootstrap discharge (draft)
-    S-09-synth-kernel.form
-    S-09-synth-kernel.proof
-    S-10-hephaistion-seed.form
-    S-10-hephaistion-seed.proof
-    S-11-bridge-proto.form
-    S-11-bridge-proto.proof
     helpers/
-      STUBS.md                         # catalogue of every helper slot
-      canon-normalise.form             # shared canonicaliser (S-07 + S-08)
-      schema-helpers.form              # Entry/CapEntry/AttentionRecord projections
-      s04-projections.form             # S-04 field projections
-      s02-s05-projections.form         # S-02 + S-05 field projections
+      STUBS.md                         # catalogue of all 231 encoded helper slots + 4 pending helper proofs
+      *.form                           # 28 encoded helper Form files (parser, canon, trie, treap, forest, ops, projections)
 ```
 
-## Status (post-v0.1.0-pre-ignition, mid-v0.2.0-helpers)
+## Status (post-v0.1.1-pre-ignition, bare-metal ignition pivot)
 
-| Layer                       | State                                          |
-|-----------------------------|------------------------------------------------|
-| 11 primary Form encodings   | ✓ all 11                                       |
-| 11 primary Form breakdowns  | ✓ all 11 (in `../breakdown/`)                  |
-| 11 primary Form proofs      | ✓ all 11 (S-08 is the bootstrap exception)     |
-| Form IL specification       | ✓ `IL.md`                                      |
-| Proof term language         | ✓ `PROOF.md`                                   |
-| Simulation harness spec     | ✓ `SIMULATION.md`                              |
-| Substance schemas           | partial — `types/SCHEMA.md` covers 5 of ~25 types |
-| Seed manifest               | ✓ `manifest.json` (placeholders for hashes/keys)|
-| Inspection record           | drafted with placeholder signatures            |
-| Helper Forms                | encoded/pending counts in [`tools/status/STATUS.md`](../tools/status/STATUS.md) |
-| Lemma library               | **referenced but not yet sealed** — see ROADMAP.md "Project review" |
-| Schema/* primitives         | **referenced but not catalogued in STUBS.md** — see ROADMAP.md |
-| Persistent-trie/treap layouts | not yet specified — `types/Trie.md`, `types/Treap.md`, `types/Forest.md` are post-v0.1.0 |
-| Seed loader specification   | not yet written — `LOADER.md` is v0.5.0 work   |
-| Cold weave protocol         | referenced in `synthesis/SEED.md` but not specified |
+| Layer                          | State                                                                               |
+|--------------------------------|-------------------------------------------------------------------------------------|
+| 11 primary Form encodings      | ✓ all 11                                                                            |
+| 11 primary Form breakdowns     | ✓ all 11 (in `../breakdown/`)                                                       |
+| 11 primary Form proofs         | ✓ all 11 (70 obligations; 10 Pass + S-08 Structural bootstrap exception)            |
+| Form IL specification          | ✓ `IL.md` (35 opcodes including `CALLI` `0x22`)                                     |
+| Proof term language            | ✓ `PROOF.md`                                                                        |
+| Simulation harness spec        | ✓ `SIMULATION.md` (executable harness Form pending `v0.3.0-simulation`)             |
+| Substance & data schemas       | ✓ `SCHEMA.md`, `Records.md`, `Trie.md`, `Treap.md`, `Forest.md`                     |
+| Abstract-model lemma library   | ✓ `lemma-library.md` (104 entries; sealing is `v0.5.0-build`)                       |
+| Seed loader / substrate contract | ✓ `IGNITION-BOOTSTRAP.md` (supersedes `LOADER.md`; implemented by `ignis0/` and `ignis0-asm/`) |
+| Helper Forms                   | **231/231 slots encoded** across 28 `.form` files; 4 non-exempt helper `.proof` files pending ([`tools/status/STATUS.md`](../tools/status/STATUS.md)) |
+| Seed manifest                  | ✓ `manifest.json` (placeholders for hashes/keys until `v0.5.0-build` / `v0.4.0-inspection`) |
+| Inspection record              | drafted with placeholder signatures (`v0.4.0-inspection`)                           |
+| Stage-0 bare-metal target      | ✓ `ignis0/` (Rust) + `ignis0-asm/` (18 KB zero-OS Multiboot 1 appliance consuming `IGRD`/`IGSB` wire bundles) |
 
-The seed at this checkpoint is **fully proof-traced** at the
-primary-Form layer (every primary Form has an artifact whose
-mechanizable obligations are discharged) and **partially encoded**
-at the helper layer (current encoded/pending split in
-[`tools/status/STATUS.md`](../tools/status/STATUS.md)). What ships at v0.1.0 is
-the design + the proof load + the helper catalogue; what is in
-progress at v0.2.0 is the helper bodies; what is *not yet*
-specified is named explicitly in the table above and tracked in
-`../ROADMAP.md` under "Project review".
+The seed at this checkpoint is **fully proof-traced** at the primary-Form
+layer and **fully encoded** at the helper-Form layer (231 slots across 28
+files; only 4 non-exempt helper `.proof` files remain pending in `STUBS.md`).
+The next high-leverage milestone (`v0.5.0-build`) is an s-expression compiler
+and sealer that compiles `S-01..S-11` and the 28 helper files into canonical
+`ISF1` wire bytes and packs them directly into an `IGSB` seed bundle inside
+the zero-OS bare-metal `IGRD` initrd (`ignis0 pack-appliance`).
 
 ## How to read this directory
 
