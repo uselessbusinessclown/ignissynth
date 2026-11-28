@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ignis0::{
-    asm_infer_cap_id, derive_form, AsmHarnessConfig, AsmHarnessInferenceCapability, AsmTransport,
-    CapabilityInvoker, CapabilityRegistry, CrossSubstrateVerifier, ExecState, ExecVerdict,
-    FormEnvelope, Hash, Interpreter, Op, Opcode, Payload, ProofStatus, RsiDecision,
-    RsiIgnitionHarness, Store, TrieStore, Value, GENESIS_RULE, IO_FS_CAP,
+    asm_infer_cap_id, compute_reference_gemv, derive_form, pack_appliance_initrd, pack_asmb,
+    pack_igsb, verify_appliance_on_asm, AsmHarnessConfig, AsmHarnessInferenceCapability,
+    AsmTransport, AsmbinSpec, CapabilityInvoker, CapabilityRegistry, CrossSubstrateVerifier,
+    ExecState, ExecVerdict, FormEnvelope, Hash, Interpreter, Op, Opcode, Payload, ProofStatus,
+    RsiDecision, RsiIgnitionHarness, SeedBundleSpec, Store, TrieStore, Value, GENESIS_RULE,
+    IO_FS_CAP,
 };
 
 fn genesis_envelope() -> FormEnvelope {
@@ -234,4 +236,26 @@ fn il_interpreter_can_invoke_asm_harness_cap_directly() {
         }
         other => panic!("unexpected verdict: {:?}", other),
     }
+}
+
+#[test]
+fn appliance_initrd_executes_seed_and_asmbin_gemv_on_ignis0_asm() {
+    let asm_bin = PathBuf::from("../ignis0-asm/build/ignis0-asm");
+    if !asm_bin.exists() {
+        return;
+    }
+
+    let seed_spec = SeedBundleSpec::canonical_a9_3();
+    let weights_spec = AsmbinSpec::micro_q8_v2();
+    let (expected_tok, expected_score) = compute_reference_gemv(&weights_spec, 43);
+
+    let seed_bytes = pack_igsb(&seed_spec).expect("IGSB packs");
+    let weights_bytes = pack_asmb(&weights_spec).expect("ASMB packs");
+    let initrd = pack_appliance_initrd(Some(&seed_bytes), Some(&weights_bytes))
+        .expect("IGRD appliance initrd packs");
+
+    let line = verify_appliance_on_asm(&asm_bin, &initrd, 3, 43, 3, expected_tok, expected_score)
+        .expect("ignis0-asm --exec-initrd must match Rust seed VM + Q8 GEMV reference");
+
+    assert!(line.contains("model=ignis-q8-micro-v2"));
 }

@@ -45,6 +45,18 @@ write_u64:
     add rsp, 32
     ret
 
+# void write_i64(int64_t val)
+write_i64:
+    test rdi, rdi
+    jns write_u64
+    push rdi
+    lea rdi, [rip + msg_minus]
+    mov rsi, 1
+    call write_bytes
+    pop rdi
+    neg rdi
+    jmp write_u64
+
 # size_t read_all_stdin(uint8_t *buf, size_t cap) -> bytes read
 read_all_stdin:
     push rbx
@@ -119,6 +131,12 @@ _start:
     call str_eq
     test eax, eax
     jnz .Lcmd_exec_chain
+
+    mov rdi, r14
+    lea rsi, [rip + arg_exec_initrd]
+    call str_eq
+    test eax, eax
+    jnz .Lcmd_exec_initrd
 
     lea rdi, [rip + msg_usage]
     call write_cstr
@@ -453,12 +471,105 @@ _start:
     mov edi, 1
     call exit_code
 
+# ----------------------------------------------------------------------------
+# Command: --exec-initrd
+# Reads an IGRD v1 appliance initrd from stdin, runs initrd_parse_blob,
+# executes the sealed ISF1 seed bundle (IGSB) + .asmbin Q8_0 GEMV argmax, and
+# prints a deterministic single-line summary.
+# ----------------------------------------------------------------------------
+.Lcmd_exec_initrd:
+    lea rdi, [rip + wire_buf]
+    mov rsi, WIRE_BUF_CAP
+    call read_all_stdin
+    mov rbx, rax
+
+    call initrd_reset
+    lea rdi, [rip + wire_buf]
+    mov rsi, rbx
+    call initrd_parse_blob
+    test rax, rax
+    jnz .Linitrd_bad
+
+    call initrd_run_seed
+    # rax=status, rdx=val, rcx=depth, r8=forms
+    test rax, rax
+    jnz .Linitrd_seed_fail
+    mov r12, rdx                # seed_result
+    mov r13, rcx                # seed_depth
+    mov r14, r8                 # form_count
+
+    mov rdi, r12
+    call initrd_run_weights_gemv
+    # rax=status, rdx=best_row, rcx=best_score, r8=used_avx2
+    test rax, rax
+    jnz .Linitrd_w_fail
+    mov r15, rdx                # best_row
+    mov rbp, rcx                # best_score
+    push r8                     # used_avx2
+
+    lea rdi, [rip + msg_initrd_ok]
+    call write_cstr
+    mov rdi, r14
+    call write_u64
+    lea rdi, [rip + msg_initrd_res]
+    call write_cstr
+    mov rdi, r12
+    call write_u64
+    lea rdi, [rip + msg_initrd_depth]
+    call write_cstr
+    mov rdi, r13
+    call write_u64
+    lea rdi, [rip + msg_initrd_model]
+    call write_cstr
+    lea rdi, [rip + initrd_weights_name]
+    call write_cstr
+    lea rdi, [rip + msg_initrd_tok]
+    call write_cstr
+    mov rdi, r15
+    call write_u64
+    lea rdi, [rip + msg_initrd_score]
+    call write_cstr
+    mov rdi, rbp
+    call write_i64
+    lea rdi, [rip + msg_simd_path]
+    call write_cstr
+    pop rax
+    test rax, rax
+    jz .Lir_sc
+    lea rdi, [rip + msg_avx2]
+    jmp .Lir_done
+.Lir_sc:
+    lea rdi, [rip + msg_scalar]
+.Lir_done:
+    call write_cstr
+    lea rdi, [rip + msg_nl]
+    call write_cstr
+    xor edi, edi
+    call exit_code
+
+.Linitrd_bad:
+    lea rdi, [rip + msg_err_initrd]
+    call write_cstr
+    mov edi, 1
+    call exit_code
+.Linitrd_seed_fail:
+    lea rdi, [rip + msg_err_seed]
+    call write_cstr
+    mov edi, 1
+    call exit_code
+.Linitrd_w_fail:
+    lea rdi, [rip + msg_err_weights]
+    call write_cstr
+    mov edi, 1
+    call exit_code
+
 .section .rodata
 arg_fp:         .asciz "--fixed-point"
 arg_info:       .asciz "--info"
 arg_simd:       .asciz "--simd-selftest"
 arg_exec_wire:  .asciz "--exec-wire"
 arg_exec_chain: .asciz "--exec-chain"
+arg_exec_initrd:.asciz "--exec-initrd"
 
 msg_banner:     .asciz "ignis0/asm-x86_64/0.1.0\n"
 msg_fp_pass:    .asciz "fixed-point: PASS\n"
@@ -469,6 +580,7 @@ msg_ind2:       .asciz "  indirect_2 = Nat("
 msg_depth_pre:  .asciz ") (max frame depth "
 msg_rparen_nl:  .asciz ")\n"
 msg_rparen:     .asciz ")"
+msg_minus:      .asciz "-"
 msg_nl:         .asciz "\n"
 
 msg_info_hdr:   .asciz "substrate=ignis0/asm-x86_64/0.1.0 arch=x86_64-none-elf libc=none "
@@ -493,7 +605,16 @@ msg_depth_kv:   .asciz " depth="
 msg_trap_pre:   .asciz "TRAP "
 msg_err_arg:    .asciz "ERROR invalid_input_nat\n"
 msg_err_wire:   .asciz "ERROR invalid_isf1_wire\n"
-msg_usage:      .asciz "usage: ignis0-asm [--fixed-point | --info | --simd-selftest | --exec-wire <n> | --exec-chain <n>]\n"
+msg_err_initrd: .asciz "ERROR invalid_igrd_initrd\n"
+msg_err_seed:   .asciz "ERROR initrd_seed_failed\n"
+msg_err_weights:.asciz "ERROR initrd_weights_failed\n"
+msg_initrd_ok:  .asciz "INITRD PASS forms="
+msg_initrd_res: .asciz " seed=Nat("
+msg_initrd_depth:.asciz ") depth="
+msg_initrd_model:.asciz " model="
+msg_initrd_tok: .asciz " argmax_tok="
+msg_initrd_score:.asciz " score="
+msg_usage:      .asciz "usage: ignis0-asm [--fixed-point | --info | --simd-selftest | --exec-wire <n> | --exec-chain <n> | --exec-initrd]\n"
 
 .section .bss
 .balign 16

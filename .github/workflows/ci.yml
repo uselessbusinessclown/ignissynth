@@ -142,6 +142,8 @@ jobs:
           set -e
           cargo run --locked --quiet -- asm-verify --asm ../ignis0-asm/build/ignis0-asm
           cargo run --locked --quiet -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm
+          cargo run --locked --quiet -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd
+          ../ignis0-asm/build/ignis0-asm --exec-initrd < ../ignis0-asm/build/ignis-appliance.initrd
           cargo test --locked --test asm_harness_test
 
   # ── Proof-artifact structural checker ────────────────────────────────

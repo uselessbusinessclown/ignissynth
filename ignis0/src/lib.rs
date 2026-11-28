@@ -8,6 +8,7 @@
 //! is not part of IgnisSynth; it is the software IgnisSynth runs
 //! on top of, analogous to a CPU for an ordinary program.
 
+pub mod appliance;
 pub mod asm_harness;
 pub mod capability;
 pub mod derive;
@@ -25,6 +26,11 @@ pub mod value;
 pub mod verify;
 pub mod wire;
 
+pub use appliance::{
+    compute_reference_gemv, pack_appliance_initrd, pack_asmb, pack_igsb, parse_appliance_initrd,
+    verify_appliance_on_asm, ApplianceError, AsmbinSpec, ParsedAppliance, SeedBundleSpec,
+    MAGIC_ASMB, MAGIC_IGRD, MAGIC_IGSB,
+};
 pub use asm_harness::{
     asm_infer_cap_id, AsmHarnessConfig, AsmHarnessError, AsmHarnessInferenceCapability,
     AsmTransport, CrossSubstrateReport, CrossSubstrateVerifier, HarnessAttestation,

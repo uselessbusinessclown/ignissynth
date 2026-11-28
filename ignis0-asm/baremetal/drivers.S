@@ -16,6 +16,7 @@
 .global bm_putc
 .global bm_puts
 .global bm_put_u64
+.global bm_put_i64
 .global bm_getc
 .global bm_poweroff
 
@@ -120,6 +121,17 @@ bm_put_u64:
     call bm_puts
     add rsp, 32
     ret
+
+# void bm_put_i64(int64_t val in rdi)
+bm_put_i64:
+    test rdi, rdi
+    jns bm_put_u64
+    push rdi
+    mov dil, '-'
+    call bm_putc
+    pop rdi
+    neg rdi
+    jmp bm_put_u64
 
 # char bm_getc(void) -> al (blocking read from COM1)
 bm_getc:

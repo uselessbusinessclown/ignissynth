@@ -133,3 +133,25 @@ primitives.
   - `ignis0 rsi-demo [--asm <path>]` — executes a full proof-gated RSI epoch
     (demonstrating both promotion of a verified candidate and safe rollback
     of an unsafe/hallucinated candidate).
+  - `ignis0 pack-appliance --out <initrd> [--weights <file.asmbin>]` — packs
+    a single 64-byte-aligned Multiboot 1 initrd (`IGRD` v1) containing both
+    a sealed `ISF1` seed wire bundle (`IGSB` v1) and an `.asmbin` quantized
+    Q8_0 weights blob (`ASMB` v1/v2).
+
+### 4.3 Zero-OS Bootable Ignition Appliance (`IGRD` v1 Initrd)
+
+`ignis0-asm/core/initrd.S` and `ignis0-asm/baremetal/kernel.S` walk the
+Multiboot 1 module table (`mb_info->mods_count` / `mods_addr`) directly in
+identity-mapped physical RAM (zero copy, zero heap):
+
+- **`IGRD` v1 (64-byte header)**: locates both the sealed seed wire bundle
+  (`seed_offset`, `seed_len`) and the `.asmbin` quantized weights blob
+  (`weights_offset`, `weights_len`), or accepts standalone `IGSB`/`ASMB`
+  Multiboot modules.
+- **`IGSB` v1 (32-byte header + length-prefixed `ISF1` Forms)**: registers
+  all sealed seed Forms in-place into `vm_registry` and executes the entry
+  Form on `canonical_input`, verifying `expected_output` and frame depth.
+- **`ASMB` v1/v2 (64-byte `.asmbin` header + Q8_0 rows)**: validates model
+  dimensions and executes live AVX2/scalar Q8_0 GEMV argmax directly over
+  physical initrd RAM keyed by the seed Form's output, reaching
+  `APPLIANCE IGNITION: READY` with zero host OS.

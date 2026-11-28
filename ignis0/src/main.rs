@@ -17,6 +17,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use ignis0::appliance::{
+    compute_reference_gemv, pack_appliance_initrd, pack_asmb, pack_igsb, parse_appliance_initrd,
+    AsmbinSpec, SeedBundleSpec,
+};
 use ignis0::asm_harness::{
     asm_infer_cap_id, AsmHarnessConfig, AsmHarnessInferenceCapability, CrossSubstrateVerifier,
     ASM_INFER_CAP_DESCRIPTOR,
@@ -50,6 +54,7 @@ fn main() -> ExitCode {
         }
         "asm-verify" => run_asm_verify_cmd(&args),
         "rsi-demo" => run_rsi_demo_cmd(&args),
+        "pack-appliance" => run_pack_appliance_cmd(&args),
         "verify" => run_verify_cmd(&args),
         "run" => run_run_cmd(&args),
         "explain" => run_explain_cmd(&args),
@@ -78,6 +83,8 @@ fn print_help() {
                                          Run A9.4 cross-substrate check (Rust <-> ignis0-asm)\n\
              ignis0 rsi-demo [--asm <bin>]\n\
                                          Run deterministic proof-gated RSI ignition demo\n\
+             ignis0 pack-appliance --out <initrd> [--weights <file.asmbin>]\n\
+                                         Pack sealed ISF1 seed + .asmbin into Multiboot initrd\n\
          \n\
          Envelope (derivation-gated execution) commands:\n\
          \n\
@@ -436,6 +443,134 @@ fn run_rsi_demo_cmd(args: &[String]) -> ExitCode {
         harness.active().form_id,
         harness.store_digest().short()
     );
+    ExitCode::SUCCESS
+}
+
+fn run_pack_appliance_cmd(args: &[String]) -> ExitCode {
+    let mut out_path: Option<PathBuf> = None;
+    let mut weights_path: Option<PathBuf> = None;
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("pack-appliance: --out requires a file path");
+                    return ExitCode::from(2);
+                };
+                out_path = Some(PathBuf::from(p));
+                i += 2;
+            }
+            "--weights" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("pack-appliance: --weights requires an .asmbin file path");
+                    return ExitCode::from(2);
+                };
+                weights_path = Some(PathBuf::from(p));
+                i += 2;
+            }
+            other => {
+                eprintln!("pack-appliance: unrecognised argument {:?}", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let Some(out_path) = out_path else {
+        eprintln!("Usage: ignis0 pack-appliance --out <initrd> [--weights <file.asmbin>]");
+        return ExitCode::from(2);
+    };
+
+    let seed_spec = SeedBundleSpec::canonical_a9_3();
+    let seed_bytes = match pack_igsb(&seed_spec) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("pack-appliance: seed pack error: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    let (weights_bytes, ref_gemv) = match weights_path {
+        Some(ref wp) => match std::fs::read(wp) {
+            Ok(b) => (b, None),
+            Err(e) => {
+                eprintln!("pack-appliance: cannot read {}: {}", wp.display(), e);
+                return ExitCode::from(2);
+            }
+        },
+        None => {
+            let micro = AsmbinSpec::micro_q8_v2();
+            let gemv = compute_reference_gemv(&micro, 43);
+            match pack_asmb(&micro) {
+                Ok(b) => (b, Some(gemv)),
+                Err(e) => {
+                    eprintln!("pack-appliance: micro weights pack error: {}", e);
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    };
+
+    let initrd = match pack_appliance_initrd(Some(&seed_bytes), Some(&weights_bytes)) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("pack-appliance: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    let parsed = match parse_appliance_initrd(&initrd) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("pack-appliance: self-verify failed: {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                eprintln!("pack-appliance: cannot create parent dir: {}", e);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    if let Err(e) = std::fs::write(&out_path, &initrd) {
+        eprintln!("pack-appliance: cannot write {}: {}", out_path.display(), e);
+        return ExitCode::from(2);
+    }
+
+    println!("pack-appliance: wrote {}", out_path.display());
+    println!("  total_bytes    = {}", parsed.total_bytes);
+    println!("  initrd_blake3  = {}", short_hash(&parsed.initrd_blake3));
+    if let (Some(n), Some(ref h)) = (parsed.seed_forms, &parsed.seed_blake3) {
+        println!(
+            "  seed (IGSB v1) = {} ISF1 Forms (blake3={})",
+            n,
+            short_hash(h)
+        );
+    }
+    if let (Some(ref m), Some(v), Some(d), Some(voc), Some(ref h)) = (
+        &parsed.weights_model,
+        parsed.weights_version,
+        parsed.weights_dim,
+        parsed.weights_vocab,
+        &parsed.weights_blake3,
+    ) {
+        println!(
+            "  weights (ASMB) = {} v{} dim={} vocab={} (blake3={})",
+            m,
+            v,
+            d,
+            voc,
+            short_hash(h)
+        );
+    }
+    if let Some((tok, score)) = ref_gemv {
+        println!(
+            "  ref Q8 GEMV    = seed_tok=43 -> argmax_tok={} score={}",
+            tok, score
+        );
+    }
     ExitCode::SUCCESS
 }
 

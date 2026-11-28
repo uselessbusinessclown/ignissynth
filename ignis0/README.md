@@ -83,6 +83,7 @@ cargo test                                           # full test suite
 cargo run -- fixed-point                             # A9.3 verdict
 cargo run -- asm-verify --asm ../ignis0-asm/build/ignis0-asm  # A9.4 Rust <-> x86-64 parity
 cargo run -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # proof-gated RSI loop demo
+cargo run -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd  # pack Multiboot initrd
 cargo run -- pretty-print ../kernel/forms/helpers/canon-normalise.form
 cargo run -- version
 ```
@@ -147,6 +148,7 @@ ignis0/
     capability.rs       # CapabilityRegistry + builtin GPU/inference caps
     asm_harness.rs      # zero-HTTP assembler LLM backend + A9.4 cross-substrate verifier
     rsi_harness.rs      # proof-gated RSI ignition loop over assembler harness
+    appliance.rs        # IGRD v1 Multiboot initrd packager (IGSB seed + ASMB .asmbin)
     parser.rs           # line-oriented scaffold parser (pre-wire)
     wire.rs             # byte-exact wire codec
     pretty.rs           # Vec<Opcode> → scaffold source text

@@ -118,3 +118,43 @@
 .equ FP_OUT_DEPTH1,     16
 .equ FP_OUT_INDIRECT2,  24
 .equ FP_OUT_DEPTH2,     32
+
+# Multiboot initrd appliance formats (little-endian magic tags)
+.equ MAGIC_IGRD,        0x44524749      # "IGRD" combined appliance initrd
+.equ MAGIC_IGSB,        0x42534749      # "IGSB" sealed ISF1 seed wire bundle
+.equ MAGIC_ASMB,        0x424D5341      # "ASMB" .asmbin Q8_0 weights blob
+
+# IGRD header offsets (64 bytes)
+.equ IGRD_HDR_SIZE,     64
+.equ IGRD_OFF_MAGIC,    0
+.equ IGRD_OFF_VER,      4
+.equ IGRD_OFF_FLAGS,    8
+.equ IGRD_OFF_SEED_OFF, 16
+.equ IGRD_OFF_SEED_LEN, 24
+.equ IGRD_OFF_W_OFF,    32
+.equ IGRD_OFF_W_LEN,    40
+
+# IGSB header offsets (32 bytes)
+.equ IGSB_HDR_SIZE,     32
+.equ IGSB_OFF_MAGIC,    0
+.equ IGSB_OFF_VER,      4
+.equ IGSB_OFF_COUNT,    8
+.equ IGSB_OFF_ENTRY,    12
+.equ IGSB_OFF_INPUT,    16
+.equ IGSB_OFF_EXPECTED, 24
+
+# ASMB (.asmbin) header offsets (64 bytes)
+.equ ASMB_HDR_SIZE,     64
+.equ ASMB_OFF_MAGIC,    0
+.equ ASMB_OFF_VER,      4
+.equ ASMB_OFF_LAYERS,   8
+.equ ASMB_OFF_DIM,      12
+.equ ASMB_OFF_VOCAB,    16
+.equ ASMB_OFF_GROUP,    20
+.equ ASMB_OFF_FLAGS,    24
+.equ ASMB_OFF_DATA_OFF, 28
+.equ ASMB_OFF_NAME,     32
+
+.equ INITRD_MAX_ACT_DIM, 4096
+.equ INITRD_MAX_GEMV_ROWS, 256
+

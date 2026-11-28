@@ -12,7 +12,8 @@ CORE_SRCS := \
 	core/fmt.S \
 	core/simd_q8.S \
 	core/il_vm.S \
-	core/fixed_point.S
+	core/fixed_point.S \
+	core/initrd.S
 
 CORE_OBJS := $(patsubst core/%.S,$(BUILD)/core_%.o,$(CORE_SRCS))
 

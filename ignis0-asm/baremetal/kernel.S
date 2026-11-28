@@ -1,8 +1,11 @@
 # ignis0-asm/baremetal/kernel.S
-# Bare-metal IgnisSynth Stage-0 Ignition Kernel (ignis0/asm-x86_64/0.1.0).
+# Bare-metal IgnisSynth Zero-OS Ignition Appliance (ignis0/asm-x86_64/0.1.0).
 # Boots with NO Linux, NO Windows, NO libc, NO filesystem.
-# Shares core/il_vm.S, core/fixed_point.S, core/simd_q8.S verbatim with the
-# Linux static ELF build, and exposes a minimal COM1 serial ignition REPL.
+# Parses Multiboot 1 initrd module(s) directly in physical RAM:
+#   - IGRD v1 combined container (sealed ISF1 seed wire bundle + .asmbin Q8_0 weights)
+#   - or separate IGSB v1 seed bundle + ASMB v1/v2 .asmbin modules
+# Runs A9.3 fixed-point check, executes the sealed seed wire bundle, runs live
+# AVX2/scalar Q8_0 GEMV argmax over the .asmbin weights, and exposes a COM1 REPL.
 
 .intel_syntax noprefix
 .include "core/constants.inc"
@@ -15,10 +18,14 @@ ignis0_baremetal_main:
     push rbx
     push r12
     push r13
+    push r14
+    push r15
     mov r12d, edi               # mb_magic
     mov r13d, esi               # mb_info physical address
 
     call bm_drivers_init
+    call initrd_reset
+    mov qword ptr [rip + bm_last_seed_out], 43
 
     lea rdi, [rip + bm_msg_boot]
     call bm_puts
@@ -50,27 +57,73 @@ ignis0_baremetal_main:
     lea rdi, [rip + bm_msg_nl]
     call bm_puts
 
-    # Check Multiboot 1 initrd module count (for .asmbin weights / seed bundle)
+    # Parse Multiboot 1 initrd module table if present
     cmp r12d, 0x2BADB002
     jne .Lskip_mb_mods
     mov eax, dword ptr [r13 + 0]    # mb_info->flags
     test eax, (1 << 3)              # bit 3 = mods_count / mods_addr valid
     jz .Lskip_mb_mods
+
+    mov r14d, dword ptr [r13 + 20]  # mods_count
+    mov r15d, dword ptr [r13 + 24]  # mods_addr (phys addr of 16B entries)
+
     lea rdi, [rip + bm_msg_mods]
     call bm_puts
-    mov edi, dword ptr [r13 + 20]   # mods_count
+    mov rdi, r14
     call bm_put_u64
     lea rdi, [rip + bm_msg_nl]
     call bm_puts
 
-.Lskip_mb_mods:
-    # Run Axiom A9.3 canonical 3-level fixed-point check on bare metal
-    call bm_run_fp
+    xor rbx, rbx                    # module index
+.Lmod_loop:
+    cmp rbx, r14
+    jae .Lskip_mb_mods
+    mov rax, rbx
+    shl rax, 4                      # entry offset = idx * 16
+    mov edi, dword ptr [r15 + rax + 0]  # mod_start
+    mov esi, dword ptr [r15 + rax + 4]  # mod_end
+    cmp esi, edi
+    jbe .Lmod_next
+    sub esi, edi                    # mod_len = mod_end - mod_start
 
-    # Run Q8_0 SIMD self-test on bare metal
+    push rdi
+    push rsi
+    lea rdi, [rip + bm_msg_mod_entry]
+    call bm_puts
+    mov rdi, rbx
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_mod_bytes]
+    call bm_puts
+    mov rdi, qword ptr [rsp + 0]    # mod_len
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_nl]
+    call bm_puts
+    pop rsi
+    pop rdi
+
+    call initrd_parse_blob
+    test rax, rax
+    jz .Lmod_next
+    lea rdi, [rip + bm_msg_mod_unrec]
+    call bm_puts
+
+.Lmod_next:
+    inc rbx
+    jmp .Lmod_loop
+
+.Lskip_mb_mods:
+    # Run built-in A9.3 fixed-point check + Q8 SIMD self-test
+    call bm_run_fp
     call bm_run_simd
 
-    # Enter interactive COM1 serial Ignition Harness REPL
+    # If initrd payloads were discovered, run full appliance ignition immediately
+    mov rax, qword ptr [rip + initrd_has_seed]
+    or  rax, qword ptr [rip + initrd_has_weights]
+    test rax, rax
+    jz .Lenter_repl
+    call bm_run_ignite
+
+.Lenter_repl:
     lea rdi, [rip + bm_msg_repl_help]
     call bm_puts
 
@@ -117,6 +170,24 @@ ignis0_baremetal_main:
     jnz .Ldo_cmd_fp
 
     mov rdi, rbx
+    lea rsi, [rip + cmd_seed]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_seed
+
+    mov rdi, rbx
+    lea rsi, [rip + cmd_weights]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_weights
+
+    mov rdi, rbx
+    lea rsi, [rip + cmd_ignite]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_ignite
+
+    mov rdi, rbx
     lea rsi, [rip + cmd_simd]
     call str_eq
     test eax, eax
@@ -136,6 +207,19 @@ ignis0_baremetal_main:
     call bm_run_fp
     jmp .Lrepl_loop
 
+.Ldo_cmd_seed:
+    call bm_run_seed
+    jmp .Lrepl_loop
+
+.Ldo_cmd_weights:
+    mov rdi, qword ptr [rip + bm_last_seed_out]
+    call bm_run_weights
+    jmp .Lrepl_loop
+
+.Ldo_cmd_ignite:
+    call bm_run_ignite
+    jmp .Lrepl_loop
+
 .Ldo_cmd_simd:
     call bm_run_simd
     jmp .Lrepl_loop
@@ -144,12 +228,18 @@ ignis0_baremetal_main:
     lea rdi, [rip + bm_msg_halt]
     call bm_puts
     call bm_poweroff
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
     ret
 
-# Helper: run A9.3 fixed-point check and print verdict to COM1 + VGA
+# ----------------------------------------------------------------------------
+# Subsystem runners
+# ----------------------------------------------------------------------------
+
+# uint64_t bm_run_fp(void) -> 0 on pass
 bm_run_fp:
     sub rsp, 48
     mov rdi, rsp
@@ -171,16 +261,18 @@ bm_run_fp:
     call bm_put_u64
     lea rdi, [rip + bm_msg_nl]
     call bm_puts
+    xor rax, rax
     add rsp, 48
     ret
 
 .Lbm_fp_fail:
     lea rdi, [rip + bm_msg_fp_fail]
     call bm_puts
+    mov rax, 1
     add rsp, 48
     ret
 
-# Helper: run Q8 SIMD self-test and print verdict
+# void bm_run_simd(void)
 bm_run_simd:
     call simd_q8_selftest
     push rcx
@@ -208,31 +300,248 @@ bm_run_simd:
     call bm_puts
     ret
 
-.section .rodata
-bm_msg_boot:      .asciz "\n=== IgnisSynth Bare-Metal Ignition Harness (ignis0/asm-x86_64/0.1.0) ===\n"
-bm_msg_cpuid:     .asciz "cpu: 64-bit Long Mode (2MiB huge pages) avx2="
-bm_msg_fma:       .asciz " fma="
-bm_msg_f16c:      .asciz " f16c="
-bm_msg_mods:      .asciz "multiboot initrd modules="
-bm_msg_fp_pass:   .asciz "A9.3 fixed-point: PASS Nat("
-bm_msg_fp_d1:     .asciz ") depth1="
-bm_msg_fp_d2:     .asciz " depth2="
-bm_msg_fp_fail:   .asciz "A9.3 fixed-point: FAIL\n"
-bm_msg_simd_pass: .asciz "Q8 SIMD kernel: PASS dot="
-bm_msg_avx2:      .asciz " (AVX2)\n"
-bm_msg_scalar:    .asciz " (SCALAR)\n"
-bm_msg_simd_fail: .asciz "Q8 SIMD kernel: FAIL\n"
-bm_msg_repl_help: .asciz "COM1 harness ready. Commands: fp | simd | halt\n"
-bm_msg_prompt:    .asciz "ignis0-bm> "
-bm_msg_unknown:   .asciz "unknown command (try: fp, simd, halt)\n"
-bm_msg_halt:      .asciz "Halting bare-metal ignition substrate.\n"
-bm_msg_nl:        .asciz "\n"
+# uint64_t bm_run_seed(void) -> 0 on PASS, non-zero otherwise
+bm_run_seed:
+    push r12
+    push r13
+    push r14
+    call initrd_run_seed
+    # rax = status, rdx = val_or_trap, rcx = depth, r8 = forms
+    mov r12, rax
+    mov r13, rdx
+    mov r14, rcx
+    push r8
 
-cmd_fp:           .asciz "fp"
-cmd_simd:         .asciz "simd"
-cmd_halt:         .asciz "halt"
+    test r12, r12
+    jnz .Lbm_seed_err
+
+    mov qword ptr [rip + bm_last_seed_out], r13
+
+    lea rdi, [rip + bm_msg_seed_pass]
+    call bm_puts
+    pop rdi                     # form_count
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_seed_res]
+    call bm_puts
+    mov rdi, r13
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_seed_depth]
+    call bm_puts
+    mov rdi, r14
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_nl]
+    call bm_puts
+
+    xor rax, rax
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+.Lbm_seed_err:
+    pop r8
+    cmp r12, 1
+    je .Lbm_seed_none
+    lea rdi, [rip + bm_msg_seed_fail]
+    call bm_puts
+    mov rdi, r12
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_nl]
+    call bm_puts
+    mov rax, r12
+    pop r14
+    pop r13
+    pop r12
+    ret
+.Lbm_seed_none:
+    lea rdi, [rip + bm_msg_seed_none]
+    call bm_puts
+    mov rax, 1
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+# uint64_t bm_run_weights(uint64_t seed_token in rdi) -> 0 on PASS
+bm_run_weights:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+
+    cmp qword ptr [rip + initrd_has_weights], 0
+    je .Lbm_w_none
+
+    # Print .asmbin header metadata
+    lea rdi, [rip + bm_msg_w_hdr]
+    call bm_puts
+    lea rdi, [rip + initrd_weights_name]
+    call bm_puts
+    lea rdi, [rip + bm_msg_w_ver]
+    call bm_puts
+    mov rdi, qword ptr [rip + initrd_weights_ver]
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_w_layers]
+    call bm_puts
+    mov rdi, qword ptr [rip + initrd_weights_layers]
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_w_dim]
+    call bm_puts
+    mov rdi, qword ptr [rip + initrd_weights_dim]
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_w_vocab]
+    call bm_puts
+    mov rdi, qword ptr [rip + initrd_weights_vocab]
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_nl]
+    call bm_puts
+
+    # Run live AVX2/scalar Q8_0 GEMV argmax over physical initrd weights
+    mov rdi, rbx
+    call initrd_run_weights_gemv
+    # rax=status, rdx=best_row, rcx=best_score, r8=used_avx2
+    mov r12, rax
+    mov r13, rdx
+    mov r14, rcx
+    push r8
+
+    test r12, r12
+    jnz .Lbm_w_fail
+
+    lea rdi, [rip + bm_msg_w_gemv]
+    call bm_puts
+    mov rdi, rbx
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_w_tok]
+    call bm_puts
+    mov rdi, r13
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_w_score]
+    call bm_puts
+    mov rdi, r14
+    call bm_put_i64
+    pop rax
+    test rax, rax
+    jz .Lbm_w_sc
+    lea rdi, [rip + bm_msg_avx2]
+    jmp .Lbm_w_end
+.Lbm_w_sc:
+    lea rdi, [rip + bm_msg_scalar]
+.Lbm_w_end:
+    call bm_puts
+    xor rax, rax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+.Lbm_w_none:
+    lea rdi, [rip + bm_msg_w_none]
+    call bm_puts
+    mov rax, 1
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+.Lbm_w_fail:
+    pop r8
+    lea rdi, [rip + bm_msg_w_fail]
+    call bm_puts
+    mov rax, r12
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+# void bm_run_ignite(void)
+# Runs combined seed wire execution + .asmbin Q8_0 GEMV keyed by seed output.
+bm_run_ignite:
+    push r12
+    push r13
+    call bm_run_seed
+    mov r12, rax
+    mov rdi, qword ptr [rip + bm_last_seed_out]
+    call bm_run_weights
+    mov r13, rax
+
+    test r12, r12
+    jnz .Lbm_ign_partial
+    test r13, r13
+    jnz .Lbm_ign_partial
+
+    lea rdi, [rip + bm_msg_ign_ready]
+    call bm_puts
+    pop r13
+    pop r12
+    ret
+
+.Lbm_ign_partial:
+    lea rdi, [rip + bm_msg_ign_partial]
+    call bm_puts
+    pop r13
+    pop r12
+    ret
+
+.section .rodata
+bm_msg_boot:        .asciz "\n=== IgnisSynth Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.1.0) ===\n"
+bm_msg_cpuid:       .asciz "cpu: 64-bit Long Mode (2MiB huge pages) avx2="
+bm_msg_fma:         .asciz " fma="
+bm_msg_f16c:        .asciz " f16c="
+bm_msg_mods:        .asciz "multiboot initrd modules="
+bm_msg_mod_entry:   .asciz "  module["
+bm_msg_mod_bytes:   .asciz "]: bytes="
+bm_msg_mod_unrec:   .asciz "  note: module format unrecognized (expected IGRD, IGSB, or ASMB)\n"
+
+bm_msg_fp_pass:     .asciz "A9.3 fixed-point: PASS Nat("
+bm_msg_fp_d1:       .asciz ") depth1="
+bm_msg_fp_d2:       .asciz " depth2="
+bm_msg_fp_fail:     .asciz "A9.3 fixed-point: FAIL\n"
+
+bm_msg_simd_pass:   .asciz "Q8 SIMD kernel: PASS dot="
+bm_msg_avx2:        .asciz " (AVX2)\n"
+bm_msg_scalar:      .asciz " (SCALAR)\n"
+bm_msg_simd_fail:   .asciz "Q8 SIMD kernel: FAIL\n"
+
+bm_msg_seed_pass:   .asciz "initrd seed (IGSB): PASS forms="
+bm_msg_seed_res:    .asciz " result=Nat("
+bm_msg_seed_depth:  .asciz ") depth="
+bm_msg_seed_fail:   .asciz "initrd seed (IGSB): FAIL code="
+bm_msg_seed_none:   .asciz "initrd seed (IGSB): not loaded\n"
+
+bm_msg_w_hdr:       .asciz "initrd weights (.asmbin): model="
+bm_msg_w_ver:       .asciz " v"
+bm_msg_w_layers:    .asciz " layers="
+bm_msg_w_dim:       .asciz " dim="
+bm_msg_w_vocab:     .asciz " vocab="
+bm_msg_w_gemv:      .asciz "initrd Q8 GEMV: seed_tok="
+bm_msg_w_tok:       .asciz " argmax_tok="
+bm_msg_w_score:     .asciz " score="
+bm_msg_w_none:      .asciz "initrd weights (.asmbin): not loaded\n"
+bm_msg_w_fail:      .asciz "initrd weights (.asmbin): FAIL bounds\n"
+
+bm_msg_ign_ready:   .asciz "APPLIANCE IGNITION: READY (seed + .asmbin verified on bare metal)\n"
+bm_msg_ign_partial: .asciz "APPLIANCE IGNITION: INCOMPLETE (missing or failing initrd payload)\n"
+
+bm_msg_repl_help:   .asciz "COM1 appliance ready. Commands: fp | seed | weights | ignite | simd | halt\n"
+bm_msg_prompt:      .asciz "ignis0-bm> "
+bm_msg_unknown:     .asciz "unknown command (try: fp, seed, weights, ignite, simd, halt)\n"
+bm_msg_halt:        .asciz "Halting bare-metal ignition substrate.\n"
+bm_msg_nl:          .asciz "\n"
+
+cmd_fp:             .asciz "fp"
+cmd_seed:           .asciz "seed"
+cmd_weights:        .asciz "weights"
+cmd_ignite:         .asciz "ignite"
+cmd_simd:           .asciz "simd"
+cmd_halt:           .asciz "halt"
 
 .section .bss
+.balign 8
+bm_last_seed_out:   .quad 0
 .balign 16
-bm_line_buf:
-    .space 64
+bm_line_buf:        .space 64

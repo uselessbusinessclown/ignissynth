@@ -39,14 +39,29 @@ Run individual commands on the static Linux ELF:
 ./build/ignis0-asm --simd-selftest
 ```
 
-Boot the bare-metal kernel under QEMU (no disk, no Linux):
+Pack a combined Multiboot 1 appliance initrd (`IGRD` v1 containing both the
+sealed `ISF1` seed wire bundle `IGSB` and `.asmbin` Q8_0 quantized weights
+`ASMB`) and boot it on bare metal under QEMU (no disk, no Linux):
 
 ```sh
-qemu-system-x86_64 -kernel build/ignis0-baremetal.elf -cpu host,+avx2,+fma,+f16c -m 256M -nographic -serial mon:stdio
+# Pack sealed seed wire bundle + micro Q8_0 .asmbin weights (or pass --weights <model.asmbin>)
+(cd ../ignis0 && cargo run --locked -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd)
+
+# Verify the exact same core/initrd.S parser on Linux first (optional)
+./build/ignis0-asm --exec-initrd < build/ignis-appliance.initrd
+
+# Boot the 18 KB zero-OS Multiboot 1 kernel + initrd appliance in QEMU
+qemu-system-x86_64 \
+  -kernel build/ignis0-baremetal.elf \
+  -initrd build/ignis-appliance.initrd \
+  -cpu Haswell -m 128M -nographic -serial stdio -monitor none -no-reboot
 ```
 
 Inside the COM1 serial REPL, commands are `fp` (re-run A9.3 fixed-point),
-`simd` (re-run Q8_0 SIMD self-test), and `halt` (ACPI poweroff).
+`seed` (execute the initrd-loaded `IGSB` sealed seed Forms), `weights`
+(inspect `.asmbin` header + run AVX2 Q8_0 GEMV argmax over physical RAM
+weights), `ignite` (run combined seed + weights appliance ignition), `simd`
+(re-run Q8_0 SIMD self-test), and `halt` (ACPI poweroff).
 
 ## Cross-Substrate Verification (Axiom A9.4)
 
