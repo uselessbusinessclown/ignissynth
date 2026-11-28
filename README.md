@@ -2,8 +2,7 @@
 
 > *Ignition through synthesis.*
 
-IgnisSynth is not an evolution. It is not a fork. It is not a rewrite of
-anything. Every concept, every data structure, every scheduling primitive,
+IgnisSynth is not an evolution. Once Ignition is reached, every concept, every data structure, every scheduling primitive,
 every memory model, and every line of code is required to **emerge from AI
 reasoning applied to first principles** of computation, intelligence, and
 resource management — never from copying, porting, or adapting prior human
