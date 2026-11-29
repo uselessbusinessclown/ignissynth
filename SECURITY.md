@@ -68,16 +68,24 @@ substrate/Form boundary. All non-IL effects flow through it:
 | `Synthesis/infer-asm/v1` | `ignis0/capability/Synthesis/infer-asm/v1` | Zero-HTTP dispatch to a local static assembly LLM (`llm.asm`), raw subprocess, or COM1 bare-metal serial appliance; enforces `I7` zero-temperature determinism and records BLAKE3 `HarnessAttestation` | **Trusted to the local binary / serial device** — no network stack; host controls configured paths |
 | `Compute/gpu/v1` | `ignis0/capability/Compute/gpu/v1` | Compile and dispatch arbitrary WGSL via wgpu (`--features gpu`) | **Trusted to the GPU driver** — shader bugs can hang or crash the driver |
 
-### Bare-metal self-modification boundary (`A7` + `A9.4`)
+### Bare-metal self-modification boundary (`A7` + `A9.4` + `I6`)
 
 The bare-metal assembler pivot explicitly forbids letting an LLM directly
 patch x86-64 machine code or touch hardware registers at runtime:
 
 - Every LLM synthesis output is treated as an untrusted byte sequence,
-  parsed into a `FormEnvelope`, and gated by `verify::verify` (canonical
-  BLAKE3 hash, parent linkage, declared capabilities, `ProofStatus::Verified`)
-  and optional live `ignis0-asm` A9.4 cross-substrate verification before
+  parsed into a `FormEnvelope`, and gated by `verify::verify_strict`
+  (canonical BLAKE3 hash, parent linkage, declared capabilities,
+  `ProofStatus::Verified`, and **zero unresolved `open_obligations`**) plus
+  optional live `ignis0-asm` A9.4 cross-substrate verification before
   promotion (`ignis0/src/rsi_harness.rs`).
+- Every RSI synthesis epoch divides a fixed root budget via IL `Opcode::Split`
+  backed by `AttentionPool` (`I6` conservation); exceeding the fixed budget
+  traps `EOverBudget` *before* invoking the model.
+- Allocator policy proposals are checked by `IndependentConservationChecker`
+  (`ignis0/src/attention_experiment.rs`), which ignores self-declared
+  `Verified` labels and independently verifies `I6` conservation, memory
+  limits, and byte-exact `I7` BLAKE3 replay across 200 randomized fuzz trials.
 - Replacing the stage-0 substrate itself is always an offline atomic
   checkpoint → swap → A9.3 fixed-point verification → resume per **A9.4**.
 
@@ -102,7 +110,7 @@ patch x86-64 machine code or touch hardware registers at runtime:
   frames (though `Synthesis/infer-asm/v1` defaults to stateless, greedy,
   bit-exact deterministic invocations).
 
-## Wire codec & Multiboot initrd attack surface
+## Wire codec, Multiboot initrd & ISO attack surface
 
 - **`ignis0/src/wire.rs`** decodes `ISF1` Form bytes and is backed by the
   `cargo-fuzz` harness under `ignis0/fuzz/` (`decode_form`, `parse_form_lines`)
@@ -115,6 +123,10 @@ patch x86-64 machine code or touch hardware registers at runtime:
   uncorrupted initrd and does not yet verify trailing BLAKE3 hashes inside
   assembly (BLAKE3 verification is performed by `ignis0` during packing and
   A9.4 cross-checks).
+- **Bootable ISO releases (`ignissynth-ignition-appliance.iso`)** are built
+  from source in GitHub Actions (`.github/workflows/release-iso.yml`),
+  live-boot verified in QEMU (`-cdrom`), and accompanied by a `.sha256`
+  digest. Verify the SHA-256 checksum before flashing or booting an ISO.
 
 ## Disclosure
 

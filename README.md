@@ -169,12 +169,14 @@ updated milestone path).
 
 This repository is **pre-ignition** at the full-habitat level (`S-01..S-11`
 have not yet ignited as a live self-hosting habitat), while the **stage-0
-ignition substrate has achieved a bootable zero-OS bare-metal prototype**
-(`ignis0` Rust + `ignis0-asm` x86-64 Multiboot 1 appliance).
+ignition substrate has shipped a ready-to-boot zero-OS bare-metal ISO**
+(`v0.3.0-appliance-iso`: `ignis0` Rust + `ignis0-asm` x86-64 Multiboot 1
+appliance + `IGRD` initrd).
 
 What is in the repository as of this commit:
 
 **Seed release: `v0.1.1-pre-ignition`** — see `RELEASE-NOTES-v0.1.1.md`.
+**Appliance ISO release: `v0.3.0-appliance-iso`** — see `RELEASE-NOTES-v0.3.0-appliance-iso.md`.
 **Stage-0 substrates:** `ignis0/rust/0.3.0-compute` + `ignis0/asm-x86_64/0.1.0`.
 
 > **Live status:** counts in this table that move with the codebase
@@ -185,7 +187,7 @@ What is in the repository as of this commit:
 | Layer               | Artifact                                                             | Status                                      |
 |---------------------|----------------------------------------------------------------------|---------------------------------------------|
 | Constitution        | `docs/MANIFESTO.md`, `axioms/A0..A9`                                 | complete (A9 ignition-substrate + bare-metal pivot RFC) |
-| Bare-metal pivot    | `docs/BARE-METAL-ASM-HARNESS.md`, `ignis0-asm/`                      | live (14 KB static ELF + 18 KB zero-OS Multiboot 1 appliance) |
+| Bare-metal pivot    | `docs/BARE-METAL-ASM-HARNESS.md`, `ignis0-asm/`, `tools/build-iso.sh` | live (14 KB static ELF + 18 KB zero-OS Multiboot 1 kernel + 12.3 MB hybrid BIOS/UEFI ISO) |
 | Discipline          | `synthesis/PROTOCOL.md`, `INVARIANTS.md`, `SELF-IMPROVEMENT.md`, `SEED.md` | complete                              |
 | Worked synthesis    | `breakdown/S-01..S-11.md`                                            | 11 of 11 (every primary Form)               |
 | IL specification    | `kernel/IL.md`                                                       | 35 opcodes, total small-step                |
@@ -196,7 +198,7 @@ What is in the repository as of this commit:
 | Proof artifacts     | `kernel/forms/S-XX-*.proof`                                          | **11 of 11** (10 end-to-end, S-08 structural) |
 | Inspection record   | `kernel/forms/S-08-*.inspection-record.md`                           | drafted; placeholder signatures             |
 | Simulation harness  | `kernel/SIMULATION.md`                                               | specification only; harness Form is post-v0.1.0 |
-| Release notes       | `RELEASE-NOTES-v0.1.1.md`, `RELEASE-NOTES-v0.1.0.md`                 | latest: v0.1.1-pre-ignition                 |
+| Release notes       | `RELEASE-NOTES-v0.3.0-appliance-iso.md`, `RELEASE-NOTES-v0.1.1.md`, `RELEASE-NOTES-v0.1.0.md` | latest appliance ISO: `v0.3.0-appliance-iso` |
 | Kernel-author keys  | `kernel/manifest.json` (`kernel_authors.identities`)                 | placeholders                                |
 
 The breakdowns are the load-bearing artifact: each one is a recorded
@@ -240,7 +242,7 @@ across mechanizable artifacts: zero. The seed has reached
 ## The repository
 
 ```
-docs/        Manifesto, glossary, design journal
+docs/        Manifesto, glossary, bare-metal assembler harness architecture
 axioms/      First-principles axioms — the only source of normative truth
 synthesis/   How the OS reasons about itself and rewrites itself
 breakdown/   Worked synthesis acts for each seed Form
@@ -249,8 +251,9 @@ kernel/      The encoded seed
   forms/     S-01..S-11, plus helpers/
   manifest.json    Sources, breakdowns, proofs, immediates, boot order
   README.md  Encoding status
-ignis0/      Stage-0 IL interpreter (Rust) — the ignition substrate
+ignis0/      Stage-0 IL interpreter (Rust) — reference substrate, verifier, S-05 benchmark, initrd packager
 ignis0-asm/  Pure x86-64 assembly stage-0 substrate + bare-metal Multiboot 1 kernel (zero OS, zero libc)
+tools/       Status dashboard generator (status/build-status.sh) and hybrid BIOS+UEFI ISO builder (build-iso.sh)
 LICENSE      MIT
 ```
 
@@ -281,12 +284,11 @@ The shortest path through, in dependency order:
     the smallest and is the I10 exception that lights the rest of the
     seed.
 11. **`kernel/PROOF.md`** — the small natural-deduction term language
-    in which proof artifacts are written. 29 rules, no tactics, no
+    in which proof artifacts are written. 30 rules, no tactics, no
     proof search, total walker.
 12. **One proof artifact end-to-end** — `kernel/forms/S-01-ignite.proof`
     discharges five obligations against `PROOF.md`'s rule table,
-    composing with the (still-pending) S-02/S-04/S-07 proofs at its
-    leaves.
+    composing with the S-02/S-04/S-07 proofs at its leaves.
 13. **`kernel/manifest.json`** — the keystone that binds every source,
     breakdown, proof, axiom, invariant, vigil holder, dependency,
     immediate value, and boot-order entry in one place.
@@ -307,7 +309,7 @@ top of.
 ```sh
 cd ignis0
 
-# Run the test suite (includes the A9.3 fixed-point check and A9.4 cross-substrate parity)
+# Run the test suite (includes A9.3 fixed-point, A9.4 parity, S-05 AttentionPool, and bench-allocator tests)
 cargo test --locked
 
 # Run the fixed-point check and print the verdict
@@ -316,17 +318,17 @@ cargo run --locked -- fixed-point
 # Verify Rust ignis0 <-> pure x86-64 ignis0-asm parity (A9.4)
 cargo run --locked -- asm-verify --asm ../ignis0-asm/build/ignis0-asm
 
-# Run the deterministic proof-gated RSI ignition demo
+# Run the S-05 budget-bounded, verify_strict-gated RSI ignition demo
 cargo run --locked -- rsi-demo --asm ../ignis0-asm/build/ignis0-asm
+
+# Run the controlled S-05 vs FIFO held-out deadline benchmark + independent I6/I7 checker
+cargo run --locked -- bench-allocator
 
 # Pack a combined Multiboot 1 appliance initrd (sealed ISF1 seed + .asmbin weights)
 cargo run --locked -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd
 
-# Parse a scaffold .form source file and pretty-print its opcodes
-cargo run --locked -- pretty-print ../kernel/forms/helpers/canon-normalise.form
-
-# Print version
-cargo run --locked -- version
+# Build a ready-to-boot hybrid BIOS + UEFI ISO and verify live boot in QEMU
+cd .. && bash tools/build-iso.sh --test-qemu
 ```
 
 ### What the crate contains
@@ -335,7 +337,7 @@ cargo run --locked -- version
 |--------|---------|
 | `value.rs` | `Value`, `Hash` (BLAKE3 alias for `SubstanceHash`), `TrapKind` |
 | `opcode.rs` | All 35 IL opcode variants (34 frozen + post-freeze `CALLI`) |
-| `exec.rs` | `ExecState` (call-frame stack), `Interpreter`, `CALL`/`CALLI`/`RET` |
+| `exec.rs` | `ExecState` (call-frame stack), `Interpreter`, `CALL`/`CALLI`/`RET`/`SPLIT` (with optional `AttentionPool`) |
 | `store.rs` | `Store` trait + in-memory `SubstanceStore` and persistent HAMT `TrieStore` (S-03) |
 | `registry.rs` | Content-addressed `FormRegistry` for CALL resolution (incl. `register_wire`) |
 | `capability.rs` | `CapabilityRegistry`, `CapabilityInvoker` trait, builtin GPU + HTTP inference caps for `INVOKE` |
@@ -346,21 +348,23 @@ cargo run --locked -- version
 | `envelope.rs` | `FormEnvelope` — derivation-gated execution control plane |
 | `derive.rs` | Derivation rules consumed by `FormEnvelope` |
 | `runner.rs` | Envelope-aware Form runner used by the CLI |
-| `verify.rs` | Envelope verifier (`ProofStatus` + envelope checks) |
+| `verify.rs` | Envelope verifier (`verify` + `verify_strict` hard-rejecting open obligations on `Verified` forms) |
 | `asm_harness.rs` | Zero-HTTP assembler LLM backend (`Synthesis/infer-asm/v1`) + A9.4 Rust ↔ `ignis0-asm` cross-substrate verifier |
-| `rsi_harness.rs` | Proof-gated RSI ignition loop connecting assembler LLM inference to `FormEnvelope` verification and A7.4 rollback |
+| `rsi_harness.rs` | `S-05` budget-bounded, `verify_strict`-gated RSI ignition loop with A7.4 rollback |
+| `attention_experiment.rs` | Stage-0 `S-05` `AttentionPool` (`I6` conservation) + controlled held-out benchmark + independent `I6`/`I7` checker |
 | `appliance.rs` | `IGRD` v1 Multiboot initrd appliance packager (`IGSB` sealed seed + `ASMB` `.asmbin` Q8_0 weights) |
 | `fuzz/` | `cargo-fuzz` harness for the parser and wire codec |
 
-### CI
+### CI & Release Automation
 
-GitHub Actions runs six jobs on every push and pull request (see `.github/workflows/ci.yml`):
-1. **`ignis0 (Rust)`** — `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo build --locked`, `cargo test --locked`, and A9.3 `fixed-point` smoke test.
+GitHub Actions runs six jobs on every push and pull request (see `.github/workflows/ci.yml`), plus automated bootable ISO builds on release tags (see `.github/workflows/release-iso.yml`):
+1. **`ignis0 (Rust)`** — `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo build --locked`, `cargo test --locked`, A9.3 `fixed-point` smoke test, and `bench-allocator` independent `I6`/`I7` checker verification.
 2. **`ignis0 reproducibility (release build)`** — consecutive release builds verified byte-identical.
 3. **`ignis0-asm (x86-64 bare-metal + A9.4 cross-substrate)`** — `make -C ignis0-asm test` (static zero-libc ELF + Multiboot 1 bare-metal kernel), `ignis0 asm-verify`, `ignis0 rsi-demo`, `ignis0 pack-appliance`, `ignis0-asm --exec-initrd`, and `asm_harness_test`.
 4. **`Proof artifacts (structural lint)`** — verifies all 11 primary proofs, IL opcode count (35), and manifest keys.
 5. **`Helper catalogue (STUBS.md integrity)`** — verifies all 28 helper `.form` files and encoded helper baseline.
 6. **`Status dashboard (drift check)`** — confirms `tools/status/status.json` and `STATUS.md` match `build-status.sh`.
+7. **`Build & Release Bootable ISO`** (`.github/workflows/release-iso.yml`, on `v*` tags / manual dispatch) — builds `ignissynth-ignition-appliance.iso` + `.sha256`, live-boots it in QEMU (`-cdrom`), and publishes the assets to GitHub Releases.
 
 ### Relationship to IgnisSynth
 
@@ -397,20 +401,21 @@ Two declarations carry most of the proof load:
   that, *when interpreted*, is the interpreter. The bootstrap
   problem is exactly the one `synthesis/SEED.md` describes: an
   external synthesis event must produce the first interpretable
-  form of the seed. That external event is supplied by `ignis0/`
-  (axiom A9), which is a working stage-0 IL interpreter — all 35
-  opcodes return IL-defined outcomes as of v0.2.4-ignis0-cap
-  (34 opcodes) plus the post-freeze `CALLI` addition — but
-  `ignis0` is explicitly *not* part of IgnisSynth and does not
-  run inside the habitat.
-- **A working proof checker.** `kernel/forms/S-08-proof-checker.form`
+  form of the seed. That external event is supplied by `ignis0/` and
+  `ignis0-asm/` (axiom A9), which are working stage-0 IL interpreters —
+  all 35 opcodes return IL-defined outcomes — but they are explicitly
+  *not* part of IgnisSynth and do not run inside the habitat.
+- **A working full `S-08` proof checker.** `kernel/forms/S-08-proof-checker.form`
   encodes the natural-deduction kernel; the rule table substance, the
   abstract-model lemma library substance, and the hand-inspection record
   signed by the kernel-author identities are all referenced by hash but
-  not yet sealed.
-- **A live habitat.** Nothing here runs. The deliverable of this stage of
-  work is *that the seed is fully specified, fully encoded, and fully
-  cross-referenced* — not that it executes.
+  not yet sealed (`FormEnvelope` + `verify_strict` and
+  `IndependentConservationChecker` provide stage-0 gating in the interim).
+- **A live self-hosting habitat (`S-01..S-11`).** While both stage-0
+  substrates (`ignis0` Rust and the `v0.3.0-appliance-iso` bare-metal
+  x86-64 ISO) execute and boot today, the full 11-Form seed has not yet
+  been compiled from s-expressions into `ISF1` wire bytes and ignited
+  (`v0.5.0-build` + `v0.4.0-inspection`).
 
 ## What this repository proves about itself
 

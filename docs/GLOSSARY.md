@@ -5,6 +5,11 @@
   `ISF1` seed wire bundle (`IGSB` v1) and an `.asmbin` quantized Q8_0
   weights blob (`ASMB` v1/v2). Parsed zero-copy from physical RAM by
   `ignis0-asm/baremetal/kernel.S` with zero host OS.
+- **Appliance ISO (`ignissynth-ignition-appliance.iso`)** — Ready-to-boot
+  hybrid BIOS + UEFI El Torito + USB-flashable ISO (`v0.3.0-appliance-iso`)
+  built by `tools/build-iso.sh` (`make -C ignis0-asm iso-test`) combining
+  GRUB2, the 18 KB pure x86-64 Multiboot 1 kernel (`ignis0-baremetal.elf`),
+  and the `IGRD` v1 initrd.
 - **Assembler ignition harness** — A zero-OS, zero-HTTP stage-0 substrate
   and deterministic LLM inference engine written in pure x86-64 assembly
   (`ignis0-asm/`, or companion engines such as `alesha-pro/llm.asm`),
@@ -12,6 +17,10 @@
   determinism and BLAKE3 attestation. (`docs/BARE-METAL-ASM-HARNESS.md`)
 - **Attention** — A budgeted, directed focus of a mind on a goal. The
   unit of scheduling in IgnisSynth. (A3)
+- **AttentionPool (stage-0 `S-05`)** — The `I6`-conserving fixed-budget pool
+  (`ignis0/src/attention_experiment.rs`) attached via
+  `Interpreter::with_attention` to back live IL `Opcode::Split` (`split`,
+  `spend`, `dissolve`, `EOverBudget` trap when exhausted).
 - **Axiom** — One of the irreducible statements in `axioms/`. The only
   source of normative truth in the habitat. (A0)
 - **Binding** — A `name → form_hash` mapping in the kernel's slot
@@ -64,8 +73,9 @@
 - **FormEnvelope** — The stage-0 derivation-gating control plane
   (`ignis0/src/envelope.rs`, `verify.rs`, `runner.rs`) that gates every
   candidate synthesis output on canonical BLAKE3 hash integrity, parent
-  lineage, declared capability containment, and `ProofStatus` before
-  execution or RSI promotion.
+  lineage, declared capability containment, and `ProofStatus`; promotion
+  paths enforce `verify_strict`, hard-rejecting any `Verified` form that
+  still carries unresolved `open_obligations`.
 - **Habitat** — IgnisSynth itself, considered as an environment for
   minds.
 - **Heartbeat** — The first weave entry hephaistion appends each
@@ -96,9 +106,11 @@
   habitat.
 - **`ignis0-asm`** — The 100% pure x86-64 assembly implementation of
   stage-0 (`ignis0/asm-x86_64/0.1.0`, zero C, zero `libc`), shipping a
-  14 KB static Linux ELF and an 18 KB bootable zero-OS Multiboot 1
-  bare-metal ignition appliance kernel. Cross-verified against Rust
-  `ignis0` by `ignis0 asm-verify`.
+  14 KB static Linux ELF, an 18 KB bootable zero-OS Multiboot 1
+  bare-metal ignition appliance kernel (with VGA scrolling, PS/2 keyboard,
+  and COM1 REPL), and a 12.3 MB hybrid BIOS + UEFI ISO
+  (`v0.3.0-appliance-iso`). Cross-verified against Rust `ignis0` by
+  `ignis0 asm-verify`.
 - **Ignition fixed-point check** — The necessary-condition test
   from A9.3 that `ignis0` must pass at ignition: direct execution
   of a canonical Form `F` must agree with execution of S-07
@@ -108,6 +120,12 @@
   file (`UNIVERSAL_RIGHTS`, `BREAKDOWN_S01_HASH`,
   `PROOF_CHECKER_HASH`, etc.) that the seed loader resolves at parse
   time from the `immediates` block of `kernel/manifest.json`.
+- **Independent conservation checker** — `IndependentConservationChecker`
+  (`ignis0/src/attention_experiment.rs`, exercised by `ignis0 bench-allocator`):
+  an independent verifier for allocator policy proposals that refuses to trust
+  self-declared `Verified` labels and instead checks `I6` budget conservation,
+  memory limits, and byte-exact `I7` BLAKE3 replay across 200 randomized fuzz
+  trials before permitting held-out evaluation.
 - **Inspection record** — The hand-signed line-by-line review of S-08
   by the kernel-author identities listed in `kernel/manifest.json`.
   One of the three layered discharges of S-08's bootstrap proof

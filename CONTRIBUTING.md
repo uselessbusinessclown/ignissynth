@@ -25,10 +25,13 @@ If you are reviewing — not contributing — start here.
    - `ignis0 asm-verify` and `ignis0-asm --exec-initrd` confirm A9.4
      Rust ↔ x86-64 parity.
 3. **Is CI green on `main`?**
-   - Six jobs: `ignis0 (Rust)`, `ignis0 reproducibility (release build)`,
+   - Six CI jobs: `ignis0 (Rust)` (incl. `bench-allocator` independent
+     `I6`/`I7` check), `ignis0 reproducibility (release build)`,
      `ignis0-asm (x86-64 bare-metal + A9.4 cross-substrate)`, `Proof
      artifacts (structural lint)`, `Helper catalogue (STUBS.md integrity)`,
      and `Status dashboard (drift check)`.
+   - Release workflow `.github/workflows/release-iso.yml` builds and
+     QEMU-boot-tests the hybrid BIOS + UEFI ISO on `v*` tags.
 4. **Pick an artefact section below** to see what to look for in PR diff.
 
 ## Local-parity commands
@@ -40,7 +43,7 @@ issues before pushing.
 # 1. Pure x86-64 assembly substrate + bare-metal Multiboot 1 kernel (needs binutils)
 make -C ignis0-asm test
 
-# 2. Rust ignis0 substrate + A9.4 cross-substrate parity + appliance initrd
+# 2. Rust ignis0 substrate + A9.4 cross-substrate parity + S-05 benchmark + appliance initrd
 cd ignis0
 cargo fmt --all --check
 cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -49,11 +52,16 @@ cargo test --locked --verbose
 cargo run --locked --quiet -- fixed-point
 cargo run --locked --quiet -- asm-verify --asm ../ignis0-asm/build/ignis0-asm
 cargo run --locked --quiet -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm
+cargo run --locked --quiet -- bench-allocator
 cargo run --locked --quiet -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd
 ../ignis0-asm/build/ignis0-asm --exec-initrd < ../ignis0-asm/build/ignis-appliance.initrd
 cd ..
 
-# 3. Spec & status dashboard checks
+# 3. Optional: build hybrid BIOS + UEFI bootable ISO & live-boot test in QEMU
+#    (requires grub-pc-bin, grub-efi-amd64-bin, grub-common, xorriso, mtools, qemu-system-x86)
+bash tools/build-iso.sh --test-qemu
+
+# 4. Spec & status dashboard checks
 grep -q "Thirty-five exactly" kernel/IL.md          # opcode count
 ls kernel/forms/S-*.proof | wc -l                    # 11 of 11
 bash tools/status/build-status.sh                    # regenerate if ROADMAP/STUBS changed

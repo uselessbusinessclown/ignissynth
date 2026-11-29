@@ -51,7 +51,7 @@ kernel/
 | Helper Forms                   | **231/231 slots encoded** across 28 `.form` files; 4 non-exempt helper `.proof` files pending ([`tools/status/STATUS.md`](../tools/status/STATUS.md)) |
 | Seed manifest                  | ✓ `manifest.json` (placeholders for hashes/keys until `v0.5.0-build` / `v0.4.0-inspection`) |
 | Inspection record              | drafted with placeholder signatures (`v0.4.0-inspection`)                           |
-| Stage-0 bare-metal target      | ✓ `ignis0/` (Rust) + `ignis0-asm/` (18 KB zero-OS Multiboot 1 appliance consuming `IGRD`/`IGSB` wire bundles) |
+| Stage-0 bare-metal target      | ✓ `ignis0/` (Rust, incl. `AttentionPool` + `verify_strict` + `bench-allocator`) + `ignis0-asm/` (18 KB zero-OS Multiboot 1 kernel + 12.3 MB hybrid BIOS/UEFI ISO `v0.3.0-appliance-iso`) |
 
 The seed at this checkpoint is **fully proof-traced** at the primary-Form
 layer and **fully encoded** at the helper-Form layer (231 slots across 28
@@ -59,7 +59,7 @@ files; only 4 non-exempt helper `.proof` files remain pending in `STUBS.md`).
 The next high-leverage milestone (`v0.5.0-build`) is an s-expression compiler
 and sealer that compiles `S-01..S-11` and the 28 helper files into canonical
 `ISF1` wire bytes and packs them directly into an `IGSB` seed bundle inside
-the zero-OS bare-metal `IGRD` initrd (`ignis0 pack-appliance`).
+the bootable zero-OS ISO's `IGRD` initrd (`ignis0 pack-appliance` + `tools/build-iso.sh`).
 
 ## How to read this directory
 

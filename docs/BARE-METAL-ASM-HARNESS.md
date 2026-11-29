@@ -87,52 +87,69 @@ Declares substrate version `ignis0/asm-x86_64/0.1.0` per
 ```
 ignis0-asm/
 ├── core/
-│   ├── constants.inc    ISF1 wire tags, trap codes, VM limits
+│   ├── constants.inc    ISF1/IGRD/IGSB/ASMB wire tags, trap codes, VM limits
 │   ├── cpuid.S          Runtime CPUID check (LM, SSE2, AVX2, FMA, F16C)
 │   ├── il_vm.S          Pure x86-64 ISF1 wire decoder + multi-frame IL VM
 │   ├── fixed_point.S    Golden ISF1 Forms (F, micro-S07, micro-S07²) + A9.3 runner
 │   ├── simd_q8.S        AVX2 / scalar INT8 Q8_0 quantized dot-product kernel
+│   ├── initrd.S         Zero-copy IGRD/IGSB/ASMB Multiboot initrd parser + GEMV
 │   └── fmt.S            Zero-libc integer/hex formatting
 ├── linux/
 │   └── main.S           Static zero-dep Linux x86-64 ELF (raw syscalls)
 └── baremetal/
     ├── boot.S           Multiboot 1 -> 4-level 2 MiB huge pages -> Long Mode -> AVX2
-    ├── drivers.S        COM1 (0x3F8, 115200 8N1) + 80x25 VGA (0xB8000) + ACPI halt
-    ├── kernel.S         Bare-metal ignition kernel + COM1 harness REPL
+    ├── drivers.S        COM1 (0x3F8) + 80x25 VGA scrolling/cursor + PS/2 Set-1 keyboard + reboot/ACPI halt
+    ├── kernel.S         Bare-metal ignition kernel + VGA/PS/2/COM1 REPL
     └── linker.ld        Multiboot 1 ELF64 layout at 0x00100000
 ```
 
 Both `build/ignis0-asm` (static Linux ELF, zero dynamic section) and
 `build/ignis0-baremetal.elf` (bootable Multiboot 1 kernel with zero host OS)
-compile the **exact same** `core/` IL VM, A9.3 fixed-point check, and Q8 SIMD
-primitives.
+compile the **exact same** `core/` IL VM, A9.3 fixed-point check, `initrd.S`
+parser, and Q8 SIMD primitives.
 
-### 4.2 Rust `ignis0` Assembler Harness & Proof-Gated RSI Integration
+### 4.2 Rust `ignis0` Assembler Harness, Budgeted RSI & Controlled Allocator Benchmark
 
 - **`ignis0/src/asm_harness.rs`**:
   - `AsmHarnessInferenceCapability` (`ignis0/capability/Synthesis/infer-asm/v1`):
-    zero-HTTP `CapabilityInvoker` supporting:
-    - `AsmTransport::LlmAsmCli` — directly invokes `alesha-pro/llm.asm`'s
-      `asm-llm` static assembly binary (`-m <model.asmbin> -p <prompt> -n <n> -t <t>`).
-    - `AsmTransport::Subprocess` — drives any zero-dependency static assembly
-      harness binary over raw stdin/stdout.
-    - `AsmTransport::SerialDevice` — talks directly to a bare-metal COM1 /
-      QEMU UART appliance (`llm.asm/02-baremetal-os` or `ignis0-baremetal.elf`).
-    - `AsmTransport::DeterministicMock` — reproducible test/CI transport.
+    zero-HTTP `CapabilityInvoker` supporting `AsmTransport::LlmAsmCli`,
+    `Subprocess`, `SerialDevice`, and `DeterministicMock`.
   - Produces a `HarnessAttestation` receipt on every call (BLAKE3 of harness
     binary + weights + prompt + sealed completion) for `A0.4` / `I7`.
   - `CrossSubstrateVerifier`: sends live Rust-encoded `ISF1` wire bundles to
     `ignis0-asm --exec-chain` and verifies byte-for-byte agreement between
     `ignis0/rust` and `ignis0/asm-x86_64` per **Axiom A9.4**.
+- **`ignis0/src/verify.rs` (`verify_strict`)**:
+  - Strict verifier gate for promotion paths: hard-rejects any `Verified`
+    `FormEnvelope` carrying non-empty `open_obligations` rather than treating
+    them as warnings.
 - **`ignis0/src/rsi_harness.rs`**:
-  - `RsiIgnitionHarness`: wires the deterministic assembler LLM harness into
-    IgnisSynth's proof-gated self-improvement cycle:
-    `Observe (parent + provocation) → Synthesize (assembler harness) → Gate (FormEnvelope verify + optional ignis0-asm A9.3 cross-check) → Promote or Rollback (A7.4)`.
+  - `RsiIgnitionHarness`: wires the assembler LLM harness into IgnisSynth's
+    proof-gated self-improvement cycle bounded by a live `S-05`
+    `AttentionPool` (`Opcode::Split` executes inside the IL interpreter before
+    `Opcode::Invoke`, unused epoch budget dissolves back to the root pool, and
+    budget exhaustion traps `EOverBudget` before inference):
+    `Observe (parent + provocation) → Split (S-05 budget) → Synthesize (assembler harness) → Gate (verify_strict + optional ignis0-asm A9.4 check) → Promote or Rollback (A7.4)`.
+- **`ignis0/src/attention_experiment.rs`**:
+  - Implements stage-0 `AttentionPool` (backing `Opcode::Split` in `exec.rs`)
+    and `IndependentConservationChecker` (never trusts self-declared `Verified`
+    labels; validates `I6` budget conservation, `max_memory`, and byte-exact
+    `I7` BLAKE3 replay across 200 randomized fuzz trials + train queue).
+  - Controlled held-out experiment (`ignis0 bench-allocator [--policy-json <file>]`)
+    comparing fixed FIFO vs. naive `S-05` EDF vs. candidate policies on 40
+    train + 60 unseen held-out tasks under identical limits (`compute_budget=260`,
+    `max_memory=10`, `max_quantum=8`). Under tight overload, naive EDF drops
+    to `3/60` vs. FIFO `4/60` (EDF overload domino effect), whereas
+    `S-05`-compliant infeasible-slack dissolution achieves `19/60` (`+15` vs.
+    FIFO, `+16` vs. naive `S-05`, `0` `I6` violations).
 - **CLI extensions (`ignis0/src/main.rs`)**:
   - `ignis0 asm-verify [--asm <path>]` — runs A9.4 cross-substrate verification.
-  - `ignis0 rsi-demo [--asm <path>]` — executes a full proof-gated RSI epoch
-    (demonstrating both promotion of a verified candidate and safe rollback
-    of an unsafe/hallucinated candidate).
+  - `ignis0 rsi-demo [--asm <path>]` — runs live env LLM if configured or
+    explicit `scripted-mock` otherwise, demonstrating undeclared-cap rollback,
+    `verify_strict` open-obligation rejection, verified + A9.4 promotion, and
+    `EOverBudget` trap before inference.
+  - `ignis0 bench-allocator [--policy-json <file>]` — runs the controlled
+    held-out deadline benchmark and independent `I6`/`I7` checker.
   - `ignis0 pack-appliance --out <initrd> [--weights <file.asmbin>]` — packs
     a single 64-byte-aligned Multiboot 1 initrd (`IGRD` v1) containing both
     a sealed `ISF1` seed wire bundle (`IGSB` v1) and an `.asmbin` quantized
@@ -155,3 +172,22 @@ identity-mapped physical RAM (zero copy, zero heap):
   dimensions and executes live AVX2/scalar Q8_0 GEMV argmax directly over
   physical initrd RAM keyed by the seed Form's output, reaching
   `APPLIANCE IGNITION: READY` with zero host OS.
+
+### 4.4 Ready-to-Boot Hybrid BIOS + UEFI ISO (`v0.3.0-appliance-iso`)
+
+`tools/build-iso.sh` (`make -C ignis0-asm iso` / `iso-test`) packages
+`ignis0-baremetal.elf` and `ignis-appliance.initrd` with GRUB2 (`grub-mkrescue`
++ `xorriso`) into a single **12.3 MB hybrid BIOS + UEFI bootable ISO**
+(`ignissynth-ignition-appliance.iso` + `.sha256`), also flashable directly to
+USB via `dd`:
+
+- **Legacy BIOS / CSM / VMs (QEMU, VirtualBox, VMware, UTM)**: full 80×25 VGA
+  text console with hardware cursor & scrolling + PS/2 Set-1 keyboard + COM1
+  serial (`115200 8N1`).
+- **Pure UEFI (no CSM)**: boots via GRUB EFI (`BOOTX64.EFI`) with interactive
+  I/O over COM1 serial (`115200 8N1`).
+- **CI Release Automation (`.github/workflows/release-iso.yml`)**: builds the
+  ISO from source on `v*` tags or manual dispatch, live-boots it in QEMU
+  (`-cdrom`) asserting `APPLIANCE IGNITION: READY` + REPL responses (`help`,
+  `fp`, `halt`), and publishes the `.iso` + `.sha256` assets to GitHub
+  Releases.
