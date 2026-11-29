@@ -50,18 +50,27 @@ sealed `ISF1` seed wire bundle `IGSB` and `.asmbin` Q8_0 quantized weights
 # Verify the exact same core/initrd.S parser on Linux first (optional)
 ./build/ignis0-asm --exec-initrd < build/ignis-appliance.initrd
 
-# Boot the 18 KB zero-OS Multiboot 1 kernel + initrd appliance in QEMU
+# Build a ready-to-boot hybrid BIOS + UEFI ISO (+ .sha256) and live-boot test it in QEMU
+make iso-test
+# Produces: build/ignissynth-ignition-appliance.iso (~12 MB)
+
+# Boot the ISO in QEMU (GUI + PS/2 keyboard):
+qemu-system-x86_64 -cdrom build/ignissynth-ignition-appliance.iso -cpu Haswell -m 128M
+
+# Or boot directly via Multiboot kernel + initrd (headless serial, no disk, no Linux):
 qemu-system-x86_64 \
   -kernel build/ignis0-baremetal.elf \
   -initrd build/ignis-appliance.initrd \
   -cpu Haswell -m 128M -nographic -serial stdio -monitor none -no-reboot
 ```
 
-Inside the COM1 serial REPL, commands are `fp` (re-run A9.3 fixed-point),
-`seed` (execute the initrd-loaded `IGSB` sealed seed Forms), `weights`
-(inspect `.asmbin` header + run AVX2 Q8_0 GEMV argmax over physical RAM
-weights), `ignite` (run combined seed + weights appliance ignition), `simd`
-(re-run Q8_0 SIMD self-test), and `halt` (ACPI poweroff).
+Inside the interactive bare-metal REPL (accepts both **PS/2 keyboard** and
+**COM1 115200 8N1 serial**, mirrored to 80×25 VGA and COM1), commands are
+`fp` (re-run A9.3 fixed-point), `seed` (execute the initrd-loaded `IGSB`
+sealed seed Forms), `weights` (inspect `.asmbin` header + run AVX2 Q8_0 GEMV
+argmax over physical RAM weights), `ignite` (run combined seed + weights
+appliance ignition), `simd` (re-run Q8_0 SIMD self-test), `clear`, `help`,
+`reboot`, and `halt` (ACPI poweroff).
 
 ## Cross-Substrate Verification (Axiom A9.4)
 

@@ -83,14 +83,20 @@ cargo run --locked --quiet -- pack-appliance --out ../ignis0-asm/build/ignis-app
 ../ignis0-asm/build/ignis0-asm --exec-initrd < ../ignis0-asm/build/ignis-appliance.initrd
 ```
 
-Optional zero-OS bare-metal boot in QEMU (no disk, no Linux):
+Build and boot the ready-to-release hybrid BIOS + UEFI ISO (QEMU, VirtualBox, VMware, UTM, or USB):
 
 ```sh
-qemu-system-x86_64 \
-  -kernel ignis0-asm/build/ignis0-baremetal.elf \
-  -initrd ignis0-asm/build/ignis-appliance.initrd \
-  -cpu Haswell -m 128M -nographic -serial stdio -monitor none -no-reboot
+# Build ignissynth-ignition-appliance.iso (+ .sha256) and verify live boot in QEMU
+bash tools/build-iso.sh --test-qemu   # or: make -C ignis0-asm iso-test
+
+# Boot the ISO with VGA window + PS/2 keyboard:
+qemu-system-x86_64 -cdrom ignis0-asm/build/ignissynth-ignition-appliance.iso -cpu Haswell -m 128M
+
+# Or boot headless over COM1 serial:
+qemu-system-x86_64 -cdrom ignis0-asm/build/ignissynth-ignition-appliance.iso -cpu Haswell -m 128M -nographic -serial stdio -monitor none -no-reboot
 ```
+
+Pre-built, CI-verified `.iso` + `.sha256` images are published on [GitHub Releases](https://github.com/uselessbusinessclown/ignissynth/releases).
 
 ### Empirical allocator benchmark (`ignis0 bench-allocator`)
 

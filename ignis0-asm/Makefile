@@ -20,7 +20,7 @@ CORE_OBJS := $(patsubst core/%.S,$(BUILD)/core_%.o,$(CORE_SRCS))
 LINUX_BIN := $(BUILD)/ignis0-asm
 BM_ELF    := $(BUILD)/ignis0-baremetal.elf
 
-.PHONY: all linux baremetal test clean
+.PHONY: all linux baremetal iso iso-test test clean
 
 all: linux baremetal
 
@@ -55,6 +55,12 @@ $(BM_ELF): $(BUILD)/bm_boot.o $(BUILD)/bm_drivers.o $(BUILD)/bm_kernel.o $(CORE_
 		$(BUILD)/bm_boot.o $(BUILD)/bm_drivers.o $(BUILD)/bm_kernel.o $(CORE_OBJS)
 	objcopy -O elf32-i386 --strip-all $(BUILD)/ignis0-baremetal.elf64 $@
 	@ls -lh $@
+
+iso:
+	bash ../tools/build-iso.sh
+
+iso-test:
+	bash ../tools/build-iso.sh --test-qemu
 
 test: all
 	@echo "--- [1] Zero-libc verification (readelf -d) ---"

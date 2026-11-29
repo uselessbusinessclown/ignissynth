@@ -142,6 +142,8 @@ ignis0_baremetal_main:
     je .Lline_done
     cmp al, 0x08                # backspace
     je .Lbs
+    cmp al, 0x7F                # DEL (common over serial terminals)
+    je .Lbs
     cmp r12, 62
     jae .Lread_char
     mov byte ptr [rbx + r12], al
@@ -153,6 +155,12 @@ ignis0_baremetal_main:
     test r12, r12
     jz .Lread_char
     dec r12
+    mov dil, 0x08
+    call bm_putc
+    mov dil, ' '
+    call bm_putc
+    mov dil, 0x08
+    call bm_putc
     jmp .Lread_char
 
 .Lline_done:
@@ -162,6 +170,12 @@ ignis0_baremetal_main:
 
     test r12, r12
     jz .Lrepl_loop
+
+    mov rdi, rbx
+    lea rsi, [rip + cmd_help]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_help
 
     mov rdi, rbx
     lea rsi, [rip + cmd_fp]
@@ -194,12 +208,29 @@ ignis0_baremetal_main:
     jnz .Ldo_cmd_simd
 
     mov rdi, rbx
+    lea rsi, [rip + cmd_clear]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_clear
+
+    mov rdi, rbx
+    lea rsi, [rip + cmd_reboot]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_reboot
+
+    mov rdi, rbx
     lea rsi, [rip + cmd_halt]
     call str_eq
     test eax, eax
     jnz .Ldo_cmd_halt
 
     lea rdi, [rip + bm_msg_unknown]
+    call bm_puts
+    jmp .Lrepl_loop
+
+.Ldo_cmd_help:
+    lea rdi, [rip + bm_msg_repl_help]
     call bm_puts
     jmp .Lrepl_loop
 
@@ -222,6 +253,16 @@ ignis0_baremetal_main:
 
 .Ldo_cmd_simd:
     call bm_run_simd
+    jmp .Lrepl_loop
+
+.Ldo_cmd_clear:
+    call bm_clear_vga
+    jmp .Lrepl_loop
+
+.Ldo_cmd_reboot:
+    lea rdi, [rip + bm_msg_reboot]
+    call bm_puts
+    call bm_reboot
     jmp .Lrepl_loop
 
 .Ldo_cmd_halt:
@@ -527,17 +568,21 @@ bm_msg_w_fail:      .asciz "initrd weights (.asmbin): FAIL bounds\n"
 bm_msg_ign_ready:   .asciz "APPLIANCE IGNITION: READY (seed + .asmbin verified on bare metal)\n"
 bm_msg_ign_partial: .asciz "APPLIANCE IGNITION: INCOMPLETE (missing or failing initrd payload)\n"
 
-bm_msg_repl_help:   .asciz "COM1 appliance ready. Commands: fp | seed | weights | ignite | simd | halt\n"
+bm_msg_repl_help:   .asciz "Ready (VGA + PS/2 + COM1). Commands: fp | seed | weights | ignite | simd | clear | help | reboot | halt\n"
 bm_msg_prompt:      .asciz "ignis0-bm> "
-bm_msg_unknown:     .asciz "unknown command (try: fp, seed, weights, ignite, simd, halt)\n"
+bm_msg_unknown:     .asciz "unknown command (try: help, fp, seed, weights, ignite, simd, clear, reboot, halt)\n"
+bm_msg_reboot:      .asciz "Rebooting bare-metal ignition substrate...\n"
 bm_msg_halt:        .asciz "Halting bare-metal ignition substrate.\n"
 bm_msg_nl:          .asciz "\n"
 
+cmd_help:           .asciz "help"
 cmd_fp:             .asciz "fp"
 cmd_seed:           .asciz "seed"
 cmd_weights:        .asciz "weights"
 cmd_ignite:         .asciz "ignite"
 cmd_simd:           .asciz "simd"
+cmd_clear:          .asciz "clear"
+cmd_reboot:         .asciz "reboot"
 cmd_halt:           .asciz "halt"
 
 .section .bss
