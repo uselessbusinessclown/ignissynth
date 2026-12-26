@@ -76,13 +76,21 @@ q8_dot_avx2:
 # (int64_t sum, uint64_t used_avx2) q8_dot_dispatch(a, b, len)
 # Returns rax = sum, rdx = 1 if AVX2 path used else 0.
 q8_dot_dispatch:
+    cmp byte ptr [rip + q8_feat_cached], 0
+    jne .Lqd_have_feat
     push rdi
     push rsi
     push rdx
     call detect_cpu_features
+    mov dword ptr [rip + q8_feat_bits], eax
+    mov byte ptr [rip + q8_feat_cached], 1
     pop rdx
     pop rsi
     pop rdi
+    jmp .Lqd_dispatch
+.Lqd_have_feat:
+    mov eax, dword ptr [rip + q8_feat_bits]
+.Lqd_dispatch:
     test eax, FEAT_AVX2
     jz .Lqd_scalar
     call q8_dot_avx2
@@ -95,7 +103,7 @@ q8_dot_dispatch:
 
 # (uint64_t status, int64_t dot, uint64_t used_avx2) simd_q8_selftest(void)
 # Runs deterministic 64-byte Q8 dot product across scalar and dispatched paths.
-# Returns rax = 0 on pass (bit-exact parity & expected value 42), rdx = dot, rcx = used_avx2.
+# Returns rax = 0 on pass (bit-exact parity & expected value 1024), rdx = dot, rcx = used_avx2.
 simd_q8_selftest:
     push rbx
     push r12
@@ -154,3 +162,10 @@ simd_vec_b:
     .byte  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4
     .byte  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4
     .byte  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4,  4, -4
+
+.section .bss
+.balign 8
+q8_feat_bits:
+    .long 0
+q8_feat_cached:
+    .byte 0

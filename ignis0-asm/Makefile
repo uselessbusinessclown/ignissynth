@@ -10,6 +10,7 @@ BUILD   := build
 CORE_SRCS := \
 	core/cpuid.S \
 	core/fmt.S \
+	core/blake3.S \
 	core/simd_q8.S \
 	core/il_vm.S \
 	core/fixed_point.S \
@@ -68,11 +69,13 @@ test: all
 	@echo "readelf: zero dynamic dependencies ✓"
 	@echo "--- [2] CPUID & substrate info ---"
 	./$(LINUX_BIN) --info
-	@echo "--- [3] Axiom A9.3 3-level fixed-point check ---"
+	@echo "--- [3] Pure-assembly BLAKE3-256 self-test ---"
+	./$(LINUX_BIN) --blake3-selftest
+	@echo "--- [4] Axiom A9.3 3-level fixed-point check (with BLAKE3 wire verification) ---"
 	./$(LINUX_BIN) --fixed-point
-	@echo "--- [4] Q8_0 SIMD dot-product self-test ---"
+	@echo "--- [5] Q8_0 SIMD dot-product self-test ---"
 	./$(LINUX_BIN) --simd-selftest
-	@echo "--- [5] Multiboot 1 header verification ($(BM_ELF)) ---"
+	@echo "--- [6] Multiboot 1 header verification ($(BM_ELF)) ---"
 	@python3 -c 'import struct; b=open("$(BM_ELF)","rb").read(8192); i=b.find(struct.pack("<I",0x1BADB002)); assert i>=0, "Multiboot magic missing"; m,f,c=struct.unpack_from("<III",b,i); assert (m+f+c)&0xFFFFFFFF==0, "Bad Multiboot checksum"; print(f"Multiboot 1 header verified at offset {i}: magic=0x{m:08x} flags=0x{f:08x} checksum=0x{c:08x} ✓")'
 
 clean:

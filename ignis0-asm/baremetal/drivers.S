@@ -30,6 +30,25 @@
 
 # void bm_drivers_init(void)
 bm_drivers_init:
+    sub rsp, 8                  # keep 16-byte stack alignment for calls
+
+    # Probe COM1 16550 UART presence via scratch register (COM1+7) + LSR sanity.
+    # On modern PCs without a physical COM1 port, I/O reads return 0xFF; without
+    # this probe, bm_getc would see LSR bit 0 = 1 and flood 0xFF forever, starving
+    # PS/2 keyboard input.
+    mov byte ptr [rip + com1_present], 0
+    mov dx, COM1 + 7
+    mov al, 0xA5
+    out dx, al
+    in  al, dx
+    cmp al, 0xA5
+    jne .Lcom1_absent
+    mov al, 0x5A
+    out dx, al
+    in  al, dx
+    cmp al, 0x5A
+    jne .Lcom1_absent
+
     # Configure COM1: 115200 baud, 8N1, FIFO enabled
     mov dx, COM1 + 1
     xor al, al
@@ -53,12 +72,23 @@ bm_drivers_init:
     mov al, 0x0B                # IRQs enabled, RTS/DSR set
     out dx, al
 
+    # Final sanity check: LSR must not read as floating 0xFF
+    mov dx, COM1 + 5
+    in  al, dx
+    cmp al, 0xFF
+    je .Lcom1_absent
+    mov byte ptr [rip + com1_present], 1
+
+.Lcom1_absent:
     mov byte ptr [rip + ps2_shift], 0
+    mov byte ptr [rip + ps2_e0], 0
 
     # Drain any stale PS/2 controller bytes (bounded loop so headless systems never hang)
     mov ecx, 64
 .Lps2_drain:
     in al, PS2_STATUS
+    cmp al, 0xFF
+    je .Lps2_drained
     test al, 0x01
     jz .Lps2_drained
     in al, PS2_DATA
@@ -67,10 +97,12 @@ bm_drivers_init:
 .Lps2_drained:
 
     call bm_clear_vga_only
+    add rsp, 8
     ret
 
 # Clear 80x25 VGA buffer and reset hardware cursor to (0, 0)
 bm_clear_vga_only:
+    sub rsp, 8
     mov rdi, VGA_BUF
     mov ax, 0x0720
     mov ecx, VGA_CELLS
@@ -78,25 +110,36 @@ bm_clear_vga_only:
     mov qword ptr [rip + vga_cursor], 0
     xor rdi, rdi
     call vga_update_hw_cursor
+    add rsp, 8
     ret
 
 # void bm_clear_vga(void) — clears VGA and sends ANSI clear to COM1
 bm_clear_vga:
+    sub rsp, 8
     call bm_clear_vga_only
     lea rdi, [rip + ansi_clear_seq]
     call bm_serial_puts
+    add rsp, 8
     ret
 
 # void bm_serial_putc(char c in dil)
 bm_serial_putc:
+    cmp byte ptr [rip + com1_present], 0
+    je .Lser_done
     mov dx, COM1 + 5
+    mov ecx, 100000             # bounded TX timeout so faulty UART never hangs VGA
 .Lser_wait_only:
     in al, dx
     test al, 0x20
-    jz .Lser_wait_only
+    jnz .Lser_tx
+    dec ecx
+    jnz .Lser_wait_only
+    ret
+.Lser_tx:
     mov dx, COM1
     mov al, dil
     out dx, al
+.Lser_done:
     ret
 
 # void bm_serial_puts(const char *s in rdi)
@@ -218,20 +261,20 @@ bm_puts:
 
 # void bm_put_u64(uint64_t val in rdi)
 bm_put_u64:
-    sub rsp, 32
+    sub rsp, 40                 # 8 (ret) + 40 = 48 (0 mod 16)
     mov rsi, rsp
     call fmt_u64_dec
     mov byte ptr [rsp + rax], 0
     mov rdi, rsp
     call bm_puts
-    add rsp, 32
+    add rsp, 40
     ret
 
 # void bm_put_i64(int64_t val in rdi)
 bm_put_i64:
     test rdi, rdi
     jns bm_put_u64
-    push rdi
+    push rdi                    # 8 (ret) + 8 = 16 (0 mod 16)
     mov dil, '-'
     call bm_putc
     pop rdi
@@ -239,13 +282,17 @@ bm_put_i64:
     jmp bm_put_u64
 
 # char bm_getc(void) -> al
-# Polls BOTH COM1 serial (0x3F8) and PS/2 keyboard (0x60/0x64) so users can
-# interact from either a VM/bare-metal keyboard or headless serial console.
+# Polls BOTH COM1 serial (if present) and PS/2 keyboard (0x60/0x64) so users
+# can interact from either a VM/bare-metal keyboard or headless serial console.
 bm_getc:
 .Lgetc_poll:
-    # 1. Check COM1 LSR bit 0 (Data Ready)
+    # 1. Check COM1 LSR bit 0 (Data Ready) only when COM1 hardware was detected
+    cmp byte ptr [rip + com1_present], 0
+    je .Lcheck_ps2
     mov dx, COM1 + 5
     in al, dx
+    cmp al, 0xFF
+    je .Lcheck_ps2
     test al, 0x01
     jz .Lcheck_ps2
     mov dx, COM1
@@ -255,22 +302,37 @@ bm_getc:
 .Lcheck_ps2:
     # 2. Check 8042 PS/2 status: bit 0 = OBF (output full), bit 5 = AUX (mouse)
     in al, PS2_STATUS
+    cmp al, 0xFF
+    je .Lgetc_pause
     and al, 0x21
     cmp al, 0x01
     jne .Lgetc_pause
 
     in al, PS2_DATA
-    # Track Left/Right Shift press (0x2A, 0x36) and release (0xAA, 0xB6)
-    cmp al, 0x2A
-    je .Lshift_down
-    cmp al, 0x36
-    je .Lshift_down
-    cmp al, 0xAA
-    je .Lshift_up
-    cmp al, 0xB6
-    je .Lshift_up
 
-    # Ignore key-release (break) and extended scancodes
+    # Swallow extended 0xE0 scancode prefix and its following byte
+    cmp byte ptr [rip + ps2_e0], 0
+    je .Lps2_check_e0
+    mov byte ptr [rip + ps2_e0], 0
+    jmp .Lgetc_poll
+.Lps2_check_e0:
+    cmp al, 0xE0
+    jne .Lps2_not_e0
+    mov byte ptr [rip + ps2_e0], 1
+    jmp .Lgetc_poll
+.Lps2_not_e0:
+
+    # Track Left Shift (bit 0: 0x2A/0xAA) and Right Shift (bit 1: 0x36/0xB6)
+    cmp al, 0x2A
+    je .Llshift_down
+    cmp al, 0x36
+    je .Lrshift_down
+    cmp al, 0xAA
+    je .Llshift_up
+    cmp al, 0xB6
+    je .Lrshift_up
+
+    # Ignore key-release (break) and unmapped scancodes
     test al, 0x80
     jnz .Lgetc_poll
     cmp al, 58
@@ -289,11 +351,17 @@ bm_getc:
     jz .Lgetc_poll
     ret
 
-.Lshift_down:
-    mov byte ptr [rip + ps2_shift], 1
+.Llshift_down:
+    or  byte ptr [rip + ps2_shift], 0x01
     jmp .Lgetc_poll
-.Lshift_up:
-    mov byte ptr [rip + ps2_shift], 0
+.Lrshift_down:
+    or  byte ptr [rip + ps2_shift], 0x02
+    jmp .Lgetc_poll
+.Llshift_up:
+    and byte ptr [rip + ps2_shift], 0xFE
+    jmp .Lgetc_poll
+.Lrshift_up:
+    and byte ptr [rip + ps2_shift], 0xFD
     jmp .Lgetc_poll
 
 .Lgetc_pause:
@@ -363,5 +431,9 @@ ps2_scancode_shift:
 .balign 8
 vga_cursor:
     .quad 0
+com1_present:
+    .byte 0
 ps2_shift:
+    .byte 0
+ps2_e0:
     .byte 0

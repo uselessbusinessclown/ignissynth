@@ -82,27 +82,29 @@ fmt_u64_dec:
     ret
 
 # (uint64_t val, uint64_t ok) parse_u64_dec(const char *s)
-# Returns rax = parsed value, rdx = 1 on success or 0 on error.
+# Returns rax = parsed value, rdx = 1 on success or 0 on error (rejects u64 overflow).
 parse_u64_dec:
     xor rax, rax
     xor rcx, rcx
     mov dl, byte ptr [rdi]
     test dl, dl
     jz .Lpud_fail
+    mov r8, 10
 .Lpud_loop:
-    movzx rdx, byte ptr [rdi + rcx]
-    test dl, dl
+    movzx r9, byte ptr [rdi + rcx]
+    test r9b, r9b
     jz .Lpud_ok
-    cmp dl, '0'
+    cmp r9b, '0'
     jb .Lpud_fail
-    cmp dl, '9'
+    cmp r9b, '9'
     ja .Lpud_fail
-    sub dl, '0'
-    imul rax, rax, 10
-    add rax, rdx
+    sub r9b, '0'
+    mul r8                      # rdx:rax = rax * 10
+    test rdx, rdx
+    jnz .Lpud_fail
+    add rax, r9
+    jc .Lpud_fail
     inc rcx
-    cmp rcx, 20
-    ja .Lpud_fail
     jmp .Lpud_loop
 .Lpud_ok:
     mov rdx, 1

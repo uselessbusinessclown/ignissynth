@@ -67,9 +67,11 @@ skip_string:
     call read_uleb128
     test rcx, rcx
     jz .Lss_fail
-    add rdx, rax
-    cmp rdx, rsi
+    mov r8, rsi
+    sub r8, rdx                 # remaining bytes (r8 >= 0 since rdx <= rsi)
+    cmp rax, r8
     ja .Lss_fail
+    add rdx, rax
     mov rcx, 1
     ret
 .Lss_fail:
@@ -123,14 +125,20 @@ skip_value:
     xor rcx, rcx
     ret
 .Lsv_1:
-    inc rdx
-    cmp rdx, rsi
+    mov r8, rsi
+    sub r8, rdx
+    cmp r8, 1
+    jb .Lsv_fail
+    cmp byte ptr [rdx], 1
     ja .Lsv_fail
+    inc rdx
     jmp .Lsv_ok
 .Lsv_32:
+    mov r8, rsi
+    sub r8, rdx
+    cmp r8, 32
+    jb .Lsv_fail
     add rdx, 32
-    cmp rdx, rsi
-    ja .Lsv_fail
     jmp .Lsv_ok
 .Lsv_uleb:
     mov rdi, rdx
@@ -191,9 +199,11 @@ skip_opcode:
     mov rdi, rdx
     jmp skip_trapkind
 .Lso_call:
+    mov r8, rsi
+    sub r8, rdx
+    cmp r8, 32
+    jb .Lso_fail
     add rdx, 32
-    cmp rdx, rsi
-    ja .Lso_fail
     mov rdi, rdx
     call read_uleb128
     ret
@@ -212,14 +222,16 @@ vm_reset:
     ret
 
 # int64_t vm_register_wire(const uint8_t *buf, uint64_t len)
-# Decodes an ISF1 wire Form header, copies its trailing 32-byte hash, and
-# appends an entry to vm_registry. Returns entry index >= 0 or -1 on error.
+# Verifies ISF1 magic/version, canonical trailing BLAKE3-256 hash over
+# buf[0..len-32], header fields, and complete code stream without trailing
+# garbage; appends an entry to vm_registry. Returns entry index >= 0 or -1.
 vm_register_wire:
     push rbx
     push r12
     push r13
     push r14
     push r15
+    sub rsp, 32                 # 8 (ret) + 40 (5 regs) + 32 = 80 (0 mod 16); holds computed BLAKE3
 
     # Need at least magic(4) + ver(1) + hash(32) = 37 bytes
     cmp rsi, 37
@@ -236,7 +248,27 @@ vm_register_wire:
 
     mov r12, rdi                # buf_start
     lea r13, [rdi + rsi - 32]   # body_end (also start of trailing 32-byte hash)
-    lea rbx, [rdi + 5]          # cursor after magic+version
+
+    # Cryptographically verify trailing 32-byte BLAKE3-256 self-hash
+    mov rdi, r12
+    sub rsi, 32                 # body_len = len - 32
+    mov rdx, rsp                # computed_hash[32]
+    call blake3_hash
+
+    mov rax, qword ptr [rsp + 0]
+    xor rax, qword ptr [r13 + 0]
+    mov rdx, qword ptr [rsp + 8]
+    xor rdx, qword ptr [r13 + 8]
+    or  rax, rdx
+    mov rdx, qword ptr [rsp + 16]
+    xor rdx, qword ptr [r13 + 16]
+    or  rax, rdx
+    mov rdx, qword ptr [rsp + 24]
+    xor rdx, qword ptr [r13 + 24]
+    or  rax, rdx
+    jnz .Lreg_fail
+
+    lea rbx, [r12 + 5]          # cursor after magic+version
 
     # Skip type_tag string
     mov rdi, rbx
@@ -265,17 +297,20 @@ vm_register_wire:
     ja .Lreg_fail
     mov rbx, rdx
 
-    # Skip declared_caps (caps_n * 32 bytes)
+    # Skip declared_caps (caps_n * 32 bytes, overflow-safe)
     mov rdi, rbx
     mov rsi, r13
     call read_uleb128
     test rcx, rcx
     jz .Lreg_fail
     mov rbx, rdx
+    mov r8, r13
+    sub r8, rbx
+    shr r8, 5                   # max caps that can fit in remaining body
+    cmp rax, r8
+    ja .Lreg_fail
     shl rax, 5
     add rbx, rax
-    cmp rbx, r13
-    ja .Lreg_fail
 
     # Skip declared_traps
     mov rdi, rbx
@@ -307,6 +342,28 @@ vm_register_wire:
     mov r15, rax
     mov rbx, rdx                # code_ptr
 
+    # Validate every opcode in code_len and verify exact end at body_end (r13)
+    mov r12, rbx                # walk cursor
+    mov r8, r15                 # remaining opcodes
+.Lreg_val_ops:
+    test r8, r8
+    jz .Lreg_val_end
+    mov rdi, r12
+    mov rsi, r13
+    push r8
+    sub rsp, 8                  # keep 16-byte alignment across call
+    call skip_opcode
+    add rsp, 8
+    pop r8
+    test rcx, rcx
+    jz .Lreg_fail
+    mov r12, rdx
+    dec r8
+    jmp .Lreg_val_ops
+.Lreg_val_end:
+    cmp r12, r13
+    jne .Lreg_fail              # reject trailing garbage before trailing hash
+
     # Compute slot pointer: &vm_registry[count]
     mov rax, qword ptr [rip + vm_registry_count]
     mov rcx, rax
@@ -314,7 +371,7 @@ vm_register_wire:
     lea r8, [rip + vm_registry]
     add r8, rcx
 
-    # Copy trailing 32-byte hash from [r13] to [r8 + FORM_OFF_HASH]
+    # Copy verified trailing 32-byte hash from [r13] to [r8 + FORM_OFF_HASH]
     mov r9,  qword ptr [r13 + 0]
     mov qword ptr [r8 + 0], r9
     mov r9,  qword ptr [r13 + 8]
@@ -332,6 +389,7 @@ vm_register_wire:
     lea r9, [rax + 1]
     mov qword ptr [rip + vm_registry_count], r9
     # rax = registered index
+    add rsp, 32
     pop r15
     pop r14
     pop r13
@@ -341,6 +399,7 @@ vm_register_wire:
 
 .Lreg_fail:
     mov rax, -1
+    add rsp, 32
     pop r15
     pop r14
     pop r13
@@ -942,6 +1001,8 @@ vm_exec:
     cmp rbx, qword ptr [r13 + FRAME_OFF_CODE_END]
     jae .Ltrap_type
     movzx rdx, byte ptr [rbx]
+    cmp rdx, 0x0A
+    ja .Ltrap_type
     jmp .Lvm_trap
 
 # --- Exit paths ---

@@ -98,11 +98,11 @@ menuentry "IgnisSynth Bare-Metal Kernel Only (No Initrd)" {
 EOF
 
 cat > "${STAGE_DIR}/README.TXT" <<'EOF'
-IgnisSynth Zero-OS Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.1.0)
+IgnisSynth Zero-OS Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.2.0)
 ==========================================================================
 
 This bootable ISO contains:
-  /boot/ignis0-baremetal.elf     Pure x86-64 assembly Multiboot 1 kernel (zero Linux, zero libc)
+  /boot/ignis0-baremetal.elf     Pure x86-64 assembly Multiboot 1 kernel (zero Linux, zero libc, pure-asm BLAKE3-256)
   /boot/ignis-appliance.initrd   IGRD v1 container: sealed ISF1 seed Forms + Q8_0 .asmbin weights
 
 Booting:
@@ -115,11 +115,11 @@ Booting:
       dd if=ignissynth-ignition-appliance.iso of=/dev/sdX bs=4M status=progress
 
 Display & Input:
-  - Legacy BIOS / CSM / VMs: 80x25 VGA screen + PS/2 keyboard + COM1 serial (115200 8N1).
+  - Legacy BIOS / CSM / VMs: 80x25 VGA screen + PS/2 keyboard + COM1 serial (115200 8N1, auto-probed).
   - Pure UEFI (no CSM): boots via GRUB EFI (BOOTX64.EFI) with I/O on COM1 serial (115200 8N1).
 
 Interactive commands (PS/2 keyboard or COM1 115200 8N1 serial):
-  fp | seed | weights | ignite | simd | clear | help | reboot | halt
+  fp | blake3 | seed | weights | ignite | simd | clear | help | reboot | halt
 
 Source: https://github.com/uselessbusinessclown/ignissynth
 EOF
@@ -156,6 +156,8 @@ if [[ "${TEST_QEMU}" -eq 1 ]]; then
     sleep 6
     printf 'help\n'
     sleep 1
+    printf 'blake3\n'
+    sleep 1
     printf 'fp\n'
     sleep 1
     printf 'halt\n'
@@ -171,7 +173,8 @@ if [[ "${TEST_QEMU}" -eq 1 ]]; then
   cat "${BOOT_LOG}"
 
   for expected in \
-    "IgnisSynth Bare-Metal Ignition Appliance" \
+    "IgnisSynth Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.2.0)" \
+    "BLAKE3-256 kernel: PASS" \
     "A9.3 fixed-point: PASS Nat(43)" \
     "initrd seed (IGSB): PASS forms=3 result=Nat(43) depth=3" \
     "initrd Q8 GEMV: seed_tok=43 argmax_tok=5 score=1408" \

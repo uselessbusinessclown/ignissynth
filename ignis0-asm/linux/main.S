@@ -1,20 +1,22 @@
 # ignis0-asm/linux/main.S
-# Zero-libc static Linux x86-64 ELF entrypoint for ignis0/asm-x86_64/0.1.0.
-# Raw Linux syscalls only (read=0, write=1, exit=60). Zero C, zero libc.
+# Zero-libc static Linux x86-64 ELF entrypoint for ignis0/asm-x86_64/0.2.0.
+# Raw Linux syscalls only (read=0, write=1, mmap=9, exit=60). Zero C, zero libc.
 
 .intel_syntax noprefix
 .include "core/constants.inc"
 
 .equ SYS_READ,          0
 .equ SYS_WRITE,         1
+.equ SYS_MMAP,          9
 .equ SYS_EXIT,          60
 .equ WIRE_BUF_CAP,      65536
+.equ MMAP_BUF_CAP,      67108864        # 64 MiB demand-paged virtual buffer for large .asmbin initrds
 
 .section .text
 .global _start
 
 # ----------------------------------------------------------------------------
-# Syscall I/O helpers
+# Syscall I/O helpers (16-byte stack aligned per System V AMD64 ABI)
 # ----------------------------------------------------------------------------
 
 # void write_bytes(const void *buf, size_t len)
@@ -28,7 +30,7 @@ write_bytes:
 
 # void write_cstr(const char *s)
 write_cstr:
-    push rdi
+    push rdi                    # 8 (ret) + 8 = 16 (0 mod 16)
     call str_len
     mov rsi, rax
     pop rdi
@@ -36,20 +38,20 @@ write_cstr:
 
 # void write_u64(uint64_t val)
 write_u64:
-    sub rsp, 32
+    sub rsp, 40                 # 8 (ret) + 40 = 48 (0 mod 16)
     mov rsi, rsp
     call fmt_u64_dec
     mov rdi, rsp
     mov rsi, rax
     call write_bytes
-    add rsp, 32
+    add rsp, 40
     ret
 
 # void write_i64(int64_t val)
 write_i64:
     test rdi, rdi
     jns write_u64
-    push rdi
+    push rdi                    # 8 (ret) + 8 = 16 (0 mod 16)
     lea rdi, [rip + msg_minus]
     mov rsi, 1
     call write_bytes
@@ -57,28 +59,70 @@ write_i64:
     neg rdi
     jmp write_u64
 
-# size_t read_all_stdin(uint8_t *buf, size_t cap) -> bytes read
+# (uint8_t *buf, size_t cap) alloc_stdin_buf(void)
+# Reserves a 64 MiB anonymous demand-paged buffer via SYS_MMAP; falls back to
+# static 64 KiB wire_buf if mmap fails.
+alloc_stdin_buf:
+    xor edi, edi                # addr = NULL
+    mov rsi, MMAP_BUF_CAP       # len = 64 MiB
+    mov edx, 3                  # PROT_READ | PROT_WRITE
+    mov r10d, 0x22              # MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1                  # fd = -1
+    xor r9d, r9d                # offset = 0
+    mov eax, SYS_MMAP
+    syscall
+    cmp rax, -4096
+    ja .Lasb_fallback
+    mov rdx, MMAP_BUF_CAP
+    ret
+.Lasb_fallback:
+    lea rax, [rip + wire_buf]
+    mov rdx, WIRE_BUF_CAP
+    ret
+
+# (size_t bytes_read, uint64_t truncated) read_all_stdin(uint8_t *buf, size_t cap)
+# Returns rax = bytes read, rdx = 1 if stdin exceeded cap (truncated), else 0.
 read_all_stdin:
     push rbx
     push r12
-    push r13
+    push r13                    # 8 (ret) + 24 = 32 (0 mod 16)
+    sub rsp, 16                 # extra probe byte at [rsp]
     mov r12, rdi                # buf
     mov r13, rsi                # cap
     xor rbx, rbx                # total read
 .Lrd_loop:
     mov rdx, r13
     sub rdx, rbx
-    jz .Lrd_done
+    jz .Lrd_check_trunc
     lea rsi, [r12 + rbx]
     xor edi, edi                # stdin
     mov eax, SYS_READ
     syscall
     test rax, rax
-    jle .Lrd_done
+    jle .Lrd_ok
     add rbx, rax
     jmp .Lrd_loop
-.Lrd_done:
+.Lrd_check_trunc:
+    # Probe 1 more byte to detect whether stdin exceeds buffer capacity
+    mov rdx, 1
+    mov rsi, rsp
+    xor edi, edi
+    mov eax, SYS_READ
+    syscall
+    test rax, rax
+    jg .Lrd_trunc
+.Lrd_ok:
     mov rax, rbx
+    xor rdx, rdx
+    add rsp, 16
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.Lrd_trunc:
+    mov rax, rbx
+    mov rdx, 1
+    add rsp, 16
     pop r13
     pop r12
     pop rbx
@@ -95,7 +139,7 @@ exit_code:
 _start:
     mov r12, qword ptr [rsp]        # argc
     lea r13, [rsp + 8]              # argv
-    and rsp, -16                    # align stack to 16 bytes
+    and rsp, -16                    # align stack to 16 bytes before all calls
 
     cmp r12, 2
     jb .Lcmd_fixed_point
@@ -113,6 +157,12 @@ _start:
     call str_eq
     test eax, eax
     jnz .Lcmd_info
+
+    mov rdi, r14
+    lea rsi, [rip + arg_blake3]
+    call str_eq
+    test eax, eax
+    jnz .Lcmd_blake3
 
     mov rdi, r14
     lea rsi, [rip + arg_simd]
@@ -147,7 +197,7 @@ _start:
 # Command: --fixed-point
 # ----------------------------------------------------------------------------
 .Lcmd_fixed_point:
-    sub rsp, 48
+    sub rsp, 48                     # 0 mod 16 preserved
     mov rdi, rsp
     call run_fixed_point
     mov r15, rax                    # status
@@ -254,6 +304,28 @@ _start:
     call exit_code
 
 # ----------------------------------------------------------------------------
+# Command: --blake3-selftest
+# ----------------------------------------------------------------------------
+.Lcmd_blake3:
+    call blake3_selftest
+    test rax, rax
+    jnz .Lb3_fail
+    lea rdi, [rip + msg_b3_pass]
+    call write_cstr
+    xor edi, edi
+    call exit_code
+.Lb3_fail:
+    mov r15, rax
+    lea rdi, [rip + msg_b3_fail]
+    call write_cstr
+    mov rdi, r15
+    call write_u64
+    lea rdi, [rip + msg_nl]
+    call write_cstr
+    mov edi, 1
+    call exit_code
+
+# ----------------------------------------------------------------------------
 # Command: --simd-selftest
 # ----------------------------------------------------------------------------
 .Lcmd_simd:
@@ -306,13 +378,17 @@ _start:
     mov r15, rax
 
 .Lew_read:
-    lea rdi, [rip + wire_buf]
-    mov rsi, WIRE_BUF_CAP
+    call alloc_stdin_buf
+    mov r14, rax                    # buf_ptr
+    mov rdi, rax
+    mov rsi, rdx                    # cap
     call read_all_stdin
+    test rdx, rdx
+    jnz .Lew_too_large
     mov rbx, rax
 
     call vm_reset
-    lea rdi, [rip + wire_buf]
+    mov rdi, r14
     mov rsi, rbx
     call vm_register_wire
     test rax, rax
@@ -327,6 +403,12 @@ _start:
     lea rdi, [rip + msg_err_arg]
     call write_cstr
     mov edi, 2
+    call exit_code
+
+.Lew_too_large:
+    lea rdi, [rip + msg_err_trunc]
+    call write_cstr
+    mov edi, 1
     call exit_code
 
 .Lew_bad_wire:
@@ -351,16 +433,19 @@ _start:
     mov r15, rax
 
 .Lec_read:
-    lea rdi, [rip + wire_buf]
-    mov rsi, WIRE_BUF_CAP
+    call alloc_stdin_buf
+    mov r12, rax                    # cursor = buf_ptr
+    mov rdi, rax
+    mov rsi, rdx                    # cap
     call read_all_stdin
-    mov rbx, rax                    # total bytes in wire_buf
+    test rdx, rdx
+    jnz .Lew_too_large
+    mov rbx, rax                    # total bytes in buffer
     cmp rbx, 4
     jb .Lew_bad_wire
 
     call vm_reset
 
-    lea r12, [rip + wire_buf]       # cursor
     lea r13, [r12 + rbx]            # end
     mov eax, dword ptr [r12]        # count
     add r12, 4
@@ -372,13 +457,15 @@ _start:
 .Lec_loop:
     test r14, r14
     jz .Lec_run
-    lea rax, [r12 + 4]
-    cmp rax, r13
-    ja .Lew_bad_wire
+    mov rax, r13
+    sub rax, r12
+    cmp rax, 4
+    jb .Lew_bad_wire
     mov ebx, dword ptr [r12]        # form byte len
     add r12, 4
-    lea rax, [r12 + rbx]
-    cmp rax, r13
+    mov rax, r13
+    sub rax, r12
+    cmp rbx, rax
     ja .Lew_bad_wire
 
     mov rdi, r12
@@ -473,18 +560,22 @@ _start:
 
 # ----------------------------------------------------------------------------
 # Command: --exec-initrd
-# Reads an IGRD v1 appliance initrd from stdin, runs initrd_parse_blob,
-# executes the sealed ISF1 seed bundle (IGSB) + .asmbin Q8_0 GEMV argmax, and
-# prints a deterministic single-line summary.
+# Reads an IGRD v1 appliance initrd from stdin (up to 64 MiB via SYS_MMAP),
+# runs initrd_parse_blob, executes the sealed ISF1 seed bundle (IGSB) +
+# .asmbin Q8_0 GEMV argmax, and prints a deterministic single-line summary.
 # ----------------------------------------------------------------------------
 .Lcmd_exec_initrd:
-    lea rdi, [rip + wire_buf]
-    mov rsi, WIRE_BUF_CAP
+    call alloc_stdin_buf
+    mov r15, rax                    # buf_ptr
+    mov rdi, rax
+    mov rsi, rdx                    # cap
     call read_all_stdin
+    test rdx, rdx
+    jnz .Lew_too_large
     mov rbx, rax
 
     call initrd_reset
-    lea rdi, [rip + wire_buf]
+    mov rdi, r15
     mov rsi, rbx
     call initrd_parse_blob
     test rax, rax
@@ -505,7 +596,7 @@ _start:
     jnz .Linitrd_w_fail
     mov r15, rdx                # best_row
     mov rbp, rcx                # best_score
-    push r8                     # used_avx2
+    mov rbx, r8                 # used_avx2 (kept in callee-saved reg; stack remains 16B aligned)
 
     lea rdi, [rip + msg_initrd_ok]
     call write_cstr
@@ -533,8 +624,7 @@ _start:
     call write_i64
     lea rdi, [rip + msg_simd_path]
     call write_cstr
-    pop rax
-    test rax, rax
+    test rbx, rbx
     jz .Lir_sc
     lea rdi, [rip + msg_avx2]
     jmp .Lir_done
@@ -566,12 +656,13 @@ _start:
 .section .rodata
 arg_fp:         .asciz "--fixed-point"
 arg_info:       .asciz "--info"
+arg_blake3:     .asciz "--blake3-selftest"
 arg_simd:       .asciz "--simd-selftest"
 arg_exec_wire:  .asciz "--exec-wire"
 arg_exec_chain: .asciz "--exec-chain"
 arg_exec_initrd:.asciz "--exec-initrd"
 
-msg_banner:     .asciz "ignis0/asm-x86_64/0.1.0\n"
+msg_banner:     .asciz "ignis0/asm-x86_64/0.2.0\n"
 msg_fp_pass:    .asciz "fixed-point: PASS\n"
 msg_fp_fail:    .asciz "fixed-point: FAIL code="
 msg_direct:     .asciz "  direct     = Nat("
@@ -583,11 +674,14 @@ msg_rparen:     .asciz ")"
 msg_minus:      .asciz "-"
 msg_nl:         .asciz "\n"
 
-msg_info_hdr:   .asciz "substrate=ignis0/asm-x86_64/0.1.0 arch=x86_64-none-elf libc=none "
+msg_info_hdr:   .asciz "substrate=ignis0/asm-x86_64/0.2.0 arch=x86_64-none-elf libc=none blake3=pure-asm "
 msg_feat_sse2:  .asciz "sse2="
 msg_feat_avx2:  .asciz " avx2="
 msg_feat_fma:   .asciz " fma="
 msg_feat_f16c:  .asciz " f16c="
+
+msg_b3_pass:    .asciz "blake3-256: PASS (empty, abc, 2500B Merkle tree)\n"
+msg_b3_fail:    .asciz "blake3-256: FAIL vec="
 
 msg_simd_pass:  .asciz "simd-q8: PASS dot="
 msg_simd_path:  .asciz " path="
@@ -604,6 +698,7 @@ msg_false:      .asciz "false"
 msg_depth_kv:   .asciz " depth="
 msg_trap_pre:   .asciz "TRAP "
 msg_err_arg:    .asciz "ERROR invalid_input_nat\n"
+msg_err_trunc:  .asciz "ERROR input_too_large\n"
 msg_err_wire:   .asciz "ERROR invalid_isf1_wire\n"
 msg_err_initrd: .asciz "ERROR invalid_igrd_initrd\n"
 msg_err_seed:   .asciz "ERROR initrd_seed_failed\n"
@@ -614,7 +709,7 @@ msg_initrd_depth:.asciz ") depth="
 msg_initrd_model:.asciz " model="
 msg_initrd_tok: .asciz " argmax_tok="
 msg_initrd_score:.asciz " score="
-msg_usage:      .asciz "usage: ignis0-asm [--fixed-point | --info | --simd-selftest | --exec-wire <n> | --exec-chain <n> | --exec-initrd]\n"
+msg_usage:      .asciz "usage: ignis0-asm [--fixed-point | --info | --blake3-selftest | --simd-selftest | --exec-wire <n> | --exec-chain <n> | --exec-initrd]\n"
 
 .section .bss
 .balign 16
