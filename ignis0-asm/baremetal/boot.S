@@ -23,6 +23,7 @@ multiboot_header:
 
 _start32:
     cli
+    cld
     mov esp, offset bm_stack_top
 
     # Save Multiboot 1 registers (EAX = magic 0x2BADB002, EBX = mb_info phys addr)
@@ -96,6 +97,7 @@ _start32:
 
 .code64
 _start64:
+    cld
     mov ax, 0x10
     mov ds, ax
     mov es, ax

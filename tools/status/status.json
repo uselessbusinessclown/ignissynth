@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-11-29T10:33:44Z",
-  "generated_from_commit": "f057486",
+  "generated_at": "2026-12-26T20:46:12Z",
+  "generated_from_commit": "e3cf68f",
   "seed": {
     "version": "0.1.1-pre-ignition"
   },
   "ignis0": {
-    "version": "0.3.0-compute",
+    "version": "0.4.0",
     "rust_msrv": "1.75"
   },
   "primary_forms": {
@@ -170,9 +170,14 @@
         "tag": "v0.3.4-appliance-iso",
         "status": "done",
         "raw": "✓ done (`f057486`)"
+      },
+      {
+        "tag": "v0.4.0-seed-sealer",
+        "status": "done",
+        "raw": "✓ done"
       }
     ],
-    "done": 13,
+    "done": 14,
     "blocked": 0,
     "other": 0
   },

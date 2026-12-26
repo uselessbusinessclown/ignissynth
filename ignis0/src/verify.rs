@@ -166,6 +166,9 @@ pub enum VerifyError {
     /// A form with no derivation predecessor and no genesis claim is
     /// an orphan.
     OrphanForm { rule: String },
+    /// The form claims `rule == "genesis"` while also listing non-empty
+    /// `parents`. Genesis forms must be root nodes (`parents == []`).
+    GenesisWithParents { parents: Vec<String> },
     /// The form's `proof_status` is `Invalid` — execution is denied
     /// at the gate, not even restricted.
     InvalidProofStatus,
@@ -176,6 +179,13 @@ pub enum VerifyError {
         op_name: &'static str,
         required: &'static str,
         declared: Vec<String>,
+    },
+    /// Axiom A2 / Invariant I2 capability monotonicity violation: a
+    /// derived (non-genesis) form declared a capability not held by any
+    /// of its parent forms in the ledger.
+    CapabilityEscalation {
+        capability: String,
+        parent_capabilities: Vec<String>,
     },
     /// The form has open obligations and is marked `Verified`. This
     /// is a soft inconsistency the verifier surfaces but does not
@@ -201,6 +211,11 @@ impl std::fmt::Display for VerifyError {
                 "orphan form: parents are empty but rule is {:?}, not \"genesis\"",
                 rule
             ),
+            VerifyError::GenesisWithParents { parents } => write!(
+                f,
+                "invalid genesis form: rule is \"genesis\" but parents is non-empty ({:?})",
+                parents
+            ),
             VerifyError::InvalidProofStatus => {
                 write!(f, "proof_status is invalid — execution denied at the gate")
             }
@@ -213,6 +228,14 @@ impl std::fmt::Display for VerifyError {
                 f,
                 "undeclared capability: op[{}] ({}) requires {:?}, declared {:?}",
                 op_index, op_name, required, declared
+            ),
+            VerifyError::CapabilityEscalation {
+                capability,
+                parent_capabilities,
+            } => write!(
+                f,
+                "capability escalation (A2/I2): declared {:?} not held by parents {:?}",
+                capability, parent_capabilities
             ),
             VerifyError::UnresolvedObligations { obligations } => write!(
                 f,
@@ -239,8 +262,8 @@ pub struct VerifyOutcome {
 /// Run the verifier against `env` using `ledger` for parent lookups.
 ///
 /// On success returns the proof status and any warnings. On the first
-/// hard failure (hash, parent, orphan, invalid status, undeclared
-/// capability) returns `Err(VerifyError)`.
+/// hard failure (hash, parent, orphan, genesis-with-parents, invalid
+/// status, undeclared capability) returns `Err(VerifyError)`.
 ///
 /// Capability checks scan all ops and report on the *first* missing
 /// declaration; subsequent missing caps are not reported in the same
@@ -257,7 +280,8 @@ pub fn verify(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, Veri
         });
     }
 
-    // 2. Derivation: either genesis or every parent must be in the ledger.
+    // 2. Derivation: either genesis (with empty parents) or non-genesis
+    //    with every parent present in the ledger.
     if env.parents.is_empty() {
         if !env.is_genesis() {
             return Err(VerifyError::OrphanForm {
@@ -265,6 +289,11 @@ pub fn verify(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, Veri
             });
         }
     } else {
+        if env.rule == crate::envelope::GENESIS_RULE {
+            return Err(VerifyError::GenesisWithParents {
+                parents: env.parents.clone(),
+            });
+        }
         for parent in &env.parents {
             if !ledger.contains(parent) {
                 return Err(VerifyError::MissingParent {
@@ -317,14 +346,37 @@ pub fn verify(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, Veri
 
 /// Strict verifier gate for promotion paths (e.g. RSI self-modification).
 ///
-/// Runs all checks in [`verify`] and additionally treats any unresolved
-/// `open_obligations` on a `Verified` form as a hard [`VerifyError`] rather
-/// than a non-fatal warning. A form claiming `Verified` while still holding
-/// undischarged proof obligations cannot pass `verify_strict`.
+/// Runs all checks in [`verify`] and additionally enforces:
+/// 1. Any unresolved `open_obligations` on a `Verified` form is a hard
+///    [`VerifyError`] rather than a non-fatal warning.
+/// 2. Axiom A2 / Invariant I2 capability monotonicity: a derived
+///    (non-genesis) form may only declare capabilities already held by
+///    at least one of its parents in `ledger`.
 pub fn verify_strict(env: &FormEnvelope, ledger: &Ledger) -> Result<VerifyOutcome, VerifyError> {
     let outcome = verify(env, ledger)?;
     if let Some(first_warning) = outcome.warnings.into_iter().next() {
         return Err(first_warning);
+    }
+    if !env.parents.is_empty() && !env.capabilities.is_empty() {
+        let mut parent_caps: HashSet<&str> = HashSet::new();
+        for parent_id in &env.parents {
+            if let Some(parent_env) = ledger.get(parent_id) {
+                for cap in &parent_env.capabilities {
+                    parent_caps.insert(cap.as_str());
+                }
+            }
+        }
+        for cap in &env.capabilities {
+            if !parent_caps.contains(cap.as_str()) {
+                let mut sorted_parent_caps: Vec<String> =
+                    parent_caps.into_iter().map(str::to_string).collect();
+                sorted_parent_caps.sort();
+                return Err(VerifyError::CapabilityEscalation {
+                    capability: cap.clone(),
+                    parent_capabilities: sorted_parent_caps,
+                });
+            }
+        }
     }
     Ok(VerifyOutcome {
         proof_status: outcome.proof_status,
@@ -480,5 +532,74 @@ mod tests {
         let out = verify_strict(&env, &Ledger::new()).unwrap();
         assert_eq!(out.proof_status, ProofStatus::Verified);
         assert!(out.warnings.is_empty());
+    }
+
+    #[test]
+    fn verify_rejects_genesis_with_parents() {
+        let parent = genesis("g", vec![Op::Emit { text: "hi".into() }], vec![]);
+        let mut ledger = Ledger::new();
+        ledger.insert(parent);
+
+        let mut bad = genesis(
+            "g/fake-genesis",
+            vec![Op::Emit { text: "x".into() }],
+            vec![],
+        );
+        bad.parents = vec!["g".into()];
+        let bad = bad.with_canonical_hash();
+
+        let err = verify(&bad, &ledger).unwrap_err();
+        assert!(matches!(err, VerifyError::GenesisWithParents { .. }));
+    }
+
+    #[test]
+    fn verify_strict_rejects_capability_escalation_above_parent() {
+        let parent = genesis("g", vec![Op::Emit { text: "hi".into() }], vec![]);
+        let mut ledger = Ledger::new();
+        ledger.insert(parent);
+
+        let mut child = genesis(
+            "g/escalate",
+            vec![Op::Write {
+                path: "/tmp/x".into(),
+                content: "pwn".into(),
+            }],
+            vec!["io.fs".into()],
+        );
+        child.rule = "step".into();
+        child.parents = vec!["g".into()];
+        let child = child.with_canonical_hash();
+
+        let err = verify_strict(&child, &ledger).unwrap_err();
+        assert!(matches!(
+            err,
+            VerifyError::CapabilityEscalation { ref capability, .. } if capability == "io.fs"
+        ));
+    }
+
+    #[test]
+    fn verify_strict_admits_inherited_or_attenuated_capabilities() {
+        let parent = genesis(
+            "g",
+            vec![Op::Emit { text: "hi".into() }],
+            vec!["io.fs".into(), "infer.remote".into()],
+        );
+        let mut ledger = Ledger::new();
+        ledger.insert(parent);
+
+        let mut child = genesis(
+            "g/subset",
+            vec![Op::Write {
+                path: "/tmp/x".into(),
+                content: "ok".into(),
+            }],
+            vec!["io.fs".into()],
+        );
+        child.rule = "step".into();
+        child.parents = vec!["g".into()];
+        let child = child.with_canonical_hash();
+
+        let out = verify_strict(&child, &ledger).unwrap();
+        assert_eq!(out.proof_status, ProofStatus::Verified);
     }
 }

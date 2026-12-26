@@ -128,8 +128,9 @@
 
     ;; Check result tag (0 = Accept, 1 = Reject).
     LOAD    4
-    PUSH    0
-    PAIR_FIRST                            ; extract tag
+    FST                                   ; extract tag (0 = Accept, 1 = Reject)
+    PUSH    1
+    EQ                                    ; is Reject?
     JMPZ    +accept_this
 
     ;; Reject: propagate the result immediately.
@@ -205,12 +206,12 @@
 
     ;; Check whether the lookup found the substance.
     LOAD    2
-    PAIR_FIRST                            ; extract Bool (found?)
+    FST                                   ; extract Bool (found?)
     JMPZ    +not_found
 
     ;; Extract the table bytes from the lookup result.
     LOAD    2
-    PAIR_SECOND                           ; → Bytes (rule table)
+    SND                                   ; → Bytes (rule table)
     STORE   2                            ; reuse locals[2] := table bytes
 
     ;; Delegate to S-08/rules/table_scan for the linear scan.

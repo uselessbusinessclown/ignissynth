@@ -118,7 +118,7 @@
                       (S03 :obligation 1 :args ()))
                     (AndI
                       (Cong :n 0 (Refl))
-                      (Cong :n 0 (Refl)))))))))))
+                      (Cong :n 0 (Refl))))))))))
 
 
     ; ============================================================
@@ -176,7 +176,7 @@
                 (Cong :n 5
                   (LemmaApp :lemma "S-02/lemma/i2_check-spec"
                     :args ((Var parent) (Var child))
-                    (Refl)))))))
+                    (Refl))))))))
 
 
     ; ============================================================
@@ -238,7 +238,7 @@
                         ; up to its subtree root, compares
                         ; generations at each level, returns
                         ; BOTTOM on the first mismatch.
-                        (Refl)))))))))))
+                        (Refl))))))))))
 
 
     ; ============================================================
@@ -300,7 +300,7 @@
                   (LemmaApp :lemma "S-02/contrapositive-of-revocation-totality"
                     :args ((Var id) (Var state))
                     (S02 :obligation 3
-                      :args ((Var state)))))))))))
+                      :args ((Var state))))))))))
 
   )
 

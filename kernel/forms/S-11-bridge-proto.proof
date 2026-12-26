@@ -74,7 +74,7 @@
         (Implies (Reachable state)
           (Forall {c : CapId}
             (Implies (Holds c BRIDGE_MIND_ID state)
-              (DerivableFromBootstrapCaps c BRIDGE_BOOTSTRAP_CAPS))))))
+              (DerivableFromBootstrapCaps c BRIDGE_BOOTSTRAP_CAPS)))))
 
       :tree
         (ForallI :var (state : CapForest)
@@ -83,7 +83,7 @@
               (ImpI :hyp (Holds c BRIDGE_MIND_ID (Var state))
                 (Trans
                   (S07 :obligation 4 :args ((Var c)))
-                  (S02 :obligation 2 :args ((Var c) BRIDGE_MIND_ID)))))))
+                  (S02 :obligation 2 :args ((Var c) BRIDGE_MIND_ID))))))))
 
 
     ; ============================================================
@@ -110,7 +110,7 @@
                     (Eq (CallingMind entry) BRIDGE_MIND_ID)))
           (And
             (Eq (Project entry (Lit "policy_cap_id")) (Lit BRIDGE_POLICY_CAP))
-            (Not (Member HUMAN_ID_TOKEN_VAR (CapViewOf entry)))))))
+            (Not (Member HUMAN_ID_TOKEN_VAR (CapViewOf entry))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -172,7 +172,7 @@
                 (And
                   (Eq (Project bridgein (Lit "intent_hash"))
                       (Project bridgeout (Lit "intent_hash")))
-                  (Lt (WeaveIndex bridgein) (WeaveIndex bridgeout)))))))))
+                  (Lt (WeaveIndex bridgein) (WeaveIndex bridgeout))))))))
 
       :tree
         (ForallI :var (bridgeout : Entry)
@@ -227,7 +227,7 @@
               (CheckAcceptanceReturnedTrue
                 (Project receipt (Lit "result_hash"))
                 (Project receipt (Lit "acceptance_form_hash"))))
-            (Eq (Project receipt (Lit "verdict")) (Lit "Rejected"))))))
+            (Eq (Project receipt (Lit "verdict")) (Lit "Rejected")))))
 
       :tree
         (ForallI :var (receipt : Substance)
@@ -245,7 +245,7 @@
               ; acceptance_form_hash in the receipt is the
               ; same one the check ran against.
               (S06 :obligation 5
-                :args ((Var receipt))))))
+                :args ((Var receipt)))))))
 
 
     ; ============================================================
@@ -270,7 +270,7 @@
         (Implies (RequestsAreConsecutive req1 req2)
           (Eq
             (BridgeStateBetween req1 req2)
-            (SealedSubstancesAndWeaveEntries req1)))))
+            (SealedSubstancesAndWeaveEntries req1))))
 
       :tree
         (ForallI :var (req1 : Request)
@@ -287,7 +287,7 @@
                 ; persists across cycles except via sealed
                 ; substances and weave APPENDs, which by
                 ; definition are content-addressed and visible.
-                (Refl))))
+                (Refl))))))
 
 
     ; ============================================================
@@ -315,7 +315,7 @@
           (Implies (NoRequestsInIntervalForToken interval token)
             (Eq
               (CountWeaveEntriesByBridgeWithToken interval token)
-              (Lit 0))))))
+              (Lit 0)))))
 
       :tree
         (ForallI :var (token : HumanIdToken)

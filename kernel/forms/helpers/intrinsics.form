@@ -562,10 +562,11 @@
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=3                ; → tail element bytes
+    STORE   2                       ; reuse locals[2] := tail element bytes
     LOAD    1
     PUSH    1
     SUB                             ; new len
-    SWAP
+    LOAD    2                       ; tail element bytes
     MAKEPAIR
     SEAL    "Vec/v1"
     RET
@@ -677,12 +678,12 @@
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=2                ; acc' = append(acc, elem)
+    STORE   0                       ; update locals[0] := acc'
+    LOAD    2                       ; bytes
     LOAD    1
     PUSH    32
     ADD                             ; offset' = offset + 32
-    SWAP
-    LOAD    2
-    SWAP
+    LOAD    0                       ; acc'
     PUSH    "Vec/from_bytes_offset_rec"
     SEAL    Hash
     READSLOT
@@ -739,9 +740,10 @@
     CALL    h=$ /n=3                ; old elements as raw bytes
     LOAD    0                       ; new elem (a 32-byte hash)
     MAKEPAIR                        ; Pair{old_elems, new_elem_hash}
+    STORE   3                       ; reuse locals[3] := payload pair
     ; seal new Vec
     LOAD    2                       ; new_len
-    SWAP
+    LOAD    3                       ; Pair{old_elems, new_elem_hash}
     MAKEPAIR                        ; Pair{new_len, Pair{old_elems, new_elem}}
     SEAL    "Vec/v1"
     RET
@@ -1335,11 +1337,10 @@
     LOAD    4
     ADD
     STORE   5                       ; byte value as Nat
-    ; pack into single-byte Bytes
+    ; pack into single-byte Bytes and prepend to acc
+    LOAD    0
     LOAD    5
     SEAL    "Byte/v1"               ; byte as typed substance
-    LOAD    0
-    SWAP
     PUSH    "Bytes/prepend"
     SEAL    Hash
     READSLOT

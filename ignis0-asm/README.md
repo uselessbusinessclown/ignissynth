@@ -1,6 +1,6 @@
 # `ignis0-asm` — Pure x86-64 Assembly Stage-0 Ignition Substrate
 
-> Substrate identifier: `ignis0/asm-x86_64/0.1.0` (per
+> Substrate identifier: `ignis0/asm-x86_64/0.2.0` (per
 > [`kernel/IGNITION-BOOTSTRAP.md`](../kernel/IGNITION-BOOTSTRAP.md)).
 >
 > Zero C. Zero Rust. Zero `libc`. Zero host runtime dependencies.
@@ -15,12 +15,15 @@ inspired by bare-metal assembly LLM substrates such as
 [`docs/BARE-METAL-ASM-HARNESS.md`](../docs/BARE-METAL-ASM-HARNESS.md) for the
 full research synthesis and architectural rationale.
 
-Two binaries are built from the exact same shared `core/` assembly sources:
+Two binaries are built from the exact same shared `core/` assembly sources
+(including `core/blake3.S`, a pure x86-64 assembly BLAKE3-256 verifier that
+cryptographically validates every `ISF1` Form's trailing 32-byte hash and full
+opcode stream before registration):
 
 | Target | Binary | Size | Host OS | Purpose |
 |---|---|---|---|---|
-| `make linux` | `build/ignis0-asm` | ~14 KB | Static Linux ELF (raw syscalls, zero `libc`) | Runs A9.3 fixed-point check, Q8 SIMD self-test, and executes live `ISF1` wire-format Forms / call chains from `stdin` for A9.4 cross-substrate verification with Rust `ignis0`. |
-| `make baremetal` | `build/ignis0-baremetal.elf` | ~20 KB (~5 KB `.text`) | **None** (Multiboot 1 bare metal) | Boots directly on x86-64 hardware or QEMU KVM with no Linux or Windows: Multiboot 1 → 4-level 2 MiB huge-page identity map → 64-bit Long Mode → AVX2/FMA/F16C → COM1 serial + 80×25 VGA → A9.3 fixed-point check + Q8 SIMD + COM1 ignition REPL. |
+| `make linux` | `build/ignis0-asm` | ~18 KB | Static Linux ELF (raw syscalls `read`/`write`/`mmap`/`exit`, zero `libc`) | Runs pure-asm BLAKE3-256 self-test, A9.3 fixed-point check, Q8 SIMD self-test, and executes live `ISF1` wire Forms / call chains / up to 64 MiB `IGRD` initrds from `stdin` for A9.4 cross-substrate verification with Rust `ignis0`. |
+| `make baremetal` | `build/ignis0-baremetal.elf` | ~23 KB | **None** (Multiboot 1 bare metal) | Boots directly on x86-64 hardware or QEMU KVM with no Linux or Windows: Multiboot 1 → 4-level 2 MiB huge-page identity map → 64-bit Long Mode → AVX2/FMA/F16C → auto-probed COM1 serial + 80×25 VGA + PS/2 keyboard (`0xE0` + independent LShift/RShift) → BLAKE3-256 self-test + A9.3 fixed-point check + Q8 SIMD + interactive ignition REPL. |
 
 ## Build & Test
 
@@ -35,6 +38,7 @@ Run individual commands on the static Linux ELF:
 
 ```sh
 ./build/ignis0-asm --info
+./build/ignis0-asm --blake3-selftest
 ./build/ignis0-asm --fixed-point
 ./build/ignis0-asm --simd-selftest
 ```
@@ -65,12 +69,13 @@ qemu-system-x86_64 \
 ```
 
 Inside the interactive bare-metal REPL (accepts both **PS/2 keyboard** and
-**COM1 115200 8N1 serial**, mirrored to 80×25 VGA and COM1), commands are
-`fp` (re-run A9.3 fixed-point), `seed` (execute the initrd-loaded `IGSB`
-sealed seed Forms), `weights` (inspect `.asmbin` header + run AVX2 Q8_0 GEMV
-argmax over physical RAM weights), `ignite` (run combined seed + weights
-appliance ignition), `simd` (re-run Q8_0 SIMD self-test), `clear`, `help`,
-`reboot`, and `halt` (ACPI poweroff).
+auto-probed **COM1 115200 8N1 serial**, mirrored to 80×25 VGA and COM1),
+commands are `fp` (re-run A9.3 fixed-point), `blake3` (re-run pure-assembly
+BLAKE3-256 self-test), `seed` (execute the initrd-loaded `IGSB` sealed seed
+Forms), `weights` (inspect `.asmbin` header + run AVX2 Q8_0 GEMV argmax over
+physical RAM weights), `ignite` (run combined seed + weights appliance
+ignition), `simd` (re-run Q8_0 SIMD self-test), `clear`, `help`, `reboot`, and
+`halt` (ACPI poweroff).
 
 ## Cross-Substrate Verification (Axiom A9.4)
 
@@ -83,5 +88,6 @@ cargo run --locked -- asm-verify --asm ../ignis0-asm/build/ignis0-asm
 
 This encodes canonical `ISF1` wire Forms in Rust (`ignis0/src/wire.rs`),
 pipes the exact wire bytes to `ignis0-asm --exec-chain`, and verifies
-bit-exact agreement on outputs and frame depths across both independent
-stage-0 implementations.
+bit-exact agreement on outputs, frame depths, `SELFHASH`/`EQ`/`ASSERT`,
+trap codes, and cryptographic rejection of tampered BLAKE3 wire hashes across
+both independent stage-0 implementations.

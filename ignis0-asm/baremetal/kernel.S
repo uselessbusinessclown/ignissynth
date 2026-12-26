@@ -1,11 +1,12 @@
 # ignis0-asm/baremetal/kernel.S
-# Bare-metal IgnisSynth Zero-OS Ignition Appliance (ignis0/asm-x86_64/0.1.0).
+# Bare-metal IgnisSynth Zero-OS Ignition Appliance (ignis0/asm-x86_64/0.2.0).
 # Boots with NO Linux, NO Windows, NO libc, NO filesystem.
 # Parses Multiboot 1 initrd module(s) directly in physical RAM:
 #   - IGRD v1 combined container (sealed ISF1 seed wire bundle + .asmbin Q8_0 weights)
 #   - or separate IGSB v1 seed bundle + ASMB v1/v2 .asmbin modules
-# Runs A9.3 fixed-point check, executes the sealed seed wire bundle, runs live
-# AVX2/scalar Q8_0 GEMV argmax over the .asmbin weights, and exposes a COM1 REPL.
+# Runs pure-assembly BLAKE3-256 self-test, A9.3 fixed-point check (with full
+# cryptographic BLAKE3 wire verification), executes the sealed seed wire bundle,
+# runs live AVX2/scalar Q8_0 GEMV argmax over .asmbin weights, and exposes a REPL.
 
 .intel_syntax noprefix
 .include "core/constants.inc"
@@ -19,7 +20,7 @@ ignis0_baremetal_main:
     push r12
     push r13
     push r14
-    push r15
+    push r15                    # 8 (ret) + 40 = 48 (0 mod 16)
     mov r12d, edi               # mb_magic
     mov r13d, esi               # mb_info physical address
 
@@ -60,12 +61,16 @@ ignis0_baremetal_main:
     # Parse Multiboot 1 initrd module table if present
     cmp r12d, 0x2BADB002
     jne .Lskip_mb_mods
+    test r13d, r13d
+    jz .Lskip_mb_mods
     mov eax, dword ptr [r13 + 0]    # mb_info->flags
     test eax, (1 << 3)              # bit 3 = mods_count / mods_addr valid
     jz .Lskip_mb_mods
 
     mov r14d, dword ptr [r13 + 20]  # mods_count
     mov r15d, dword ptr [r13 + 24]  # mods_addr (phys addr of 16B entries)
+    test r15d, r15d
+    jz .Lskip_mb_mods
 
     lea rdi, [rip + bm_msg_mods]
     call bm_puts
@@ -87,7 +92,7 @@ ignis0_baremetal_main:
     sub esi, edi                    # mod_len = mod_end - mod_start
 
     push rdi
-    push rsi
+    push rsi                        # 16 bytes pushed -> remains 0 mod 16
     lea rdi, [rip + bm_msg_mod_entry]
     call bm_puts
     mov rdi, rbx
@@ -112,7 +117,8 @@ ignis0_baremetal_main:
     jmp .Lmod_loop
 
 .Lskip_mb_mods:
-    # Run built-in A9.3 fixed-point check + Q8 SIMD self-test
+    # Run built-in BLAKE3-256 self-test, A9.3 fixed-point check, and Q8 SIMD self-test
+    call bm_run_blake3
     call bm_run_fp
     call bm_run_simd
 
@@ -131,7 +137,7 @@ ignis0_baremetal_main:
     lea rdi, [rip + bm_msg_prompt]
     call bm_puts
 
-    # Read a line from COM1 into bm_line_buf (max 63 chars)
+    # Read a line from COM1/PS2 into bm_line_buf (max 63 chars)
     lea rbx, [rip + bm_line_buf]
     xor r12, r12
 .Lread_char:
@@ -176,6 +182,12 @@ ignis0_baremetal_main:
     call str_eq
     test eax, eax
     jnz .Ldo_cmd_help
+
+    mov rdi, rbx
+    lea rsi, [rip + cmd_blake3]
+    call str_eq
+    test eax, eax
+    jnz .Ldo_cmd_blake3
 
     mov rdi, rbx
     lea rsi, [rip + cmd_fp]
@@ -234,6 +246,10 @@ ignis0_baremetal_main:
     call bm_puts
     jmp .Lrepl_loop
 
+.Ldo_cmd_blake3:
+    call bm_run_blake3
+    jmp .Lrepl_loop
+
 .Ldo_cmd_fp:
     call bm_run_fp
     jmp .Lrepl_loop
@@ -277,12 +293,35 @@ ignis0_baremetal_main:
     ret
 
 # ----------------------------------------------------------------------------
-# Subsystem runners
+# Subsystem runners (all maintain 16-byte stack alignment across calls)
 # ----------------------------------------------------------------------------
+
+# uint64_t bm_run_blake3(void) -> 0 on pass
+bm_run_blake3:
+    sub rsp, 8                  # 8 (ret) + 8 = 16 (0 mod 16)
+    call blake3_selftest
+    test rax, rax
+    jnz .Lbm_b3_fail
+    lea rdi, [rip + bm_msg_b3_pass]
+    call bm_puts
+    xor rax, rax
+    add rsp, 8
+    ret
+.Lbm_b3_fail:
+    push rax
+    lea rdi, [rip + bm_msg_b3_fail]
+    call bm_puts
+    pop rdi
+    call bm_put_u64
+    lea rdi, [rip + bm_msg_nl]
+    call bm_puts
+    mov rax, 1
+    add rsp, 8
+    ret
 
 # uint64_t bm_run_fp(void) -> 0 on pass
 bm_run_fp:
-    sub rsp, 48
+    sub rsp, 56                 # 8 (ret) + 56 = 64 (0 mod 16)
     mov rdi, rsp
     call run_fixed_point
     test rax, rax
@@ -303,29 +342,32 @@ bm_run_fp:
     lea rdi, [rip + bm_msg_nl]
     call bm_puts
     xor rax, rax
-    add rsp, 48
+    add rsp, 56
     ret
 
 .Lbm_fp_fail:
     lea rdi, [rip + bm_msg_fp_fail]
     call bm_puts
     mov rax, 1
-    add rsp, 48
+    add rsp, 56
     ret
 
 # void bm_run_simd(void)
 bm_run_simd:
+    push rbx
+    push r12
+    push r13                    # 8 (ret) + 24 = 32 (0 mod 16)
     call simd_q8_selftest
-    push rcx
-    push rdx
-    test rax, rax
+    mov r13, rax
+    mov rbx, rdx                # dot
+    mov r12, rcx                # used_avx2
+    test r13, r13
     jnz .Lbm_simd_fail
     lea rdi, [rip + bm_msg_simd_pass]
     call bm_puts
-    pop rdi                     # dot
+    mov rdi, rbx
     call bm_put_u64
-    pop rax                     # used_avx2
-    test rax, rax
+    test r12, r12
     jz .Lbm_s_sc
     lea rdi, [rip + bm_msg_avx2]
     jmp .Lbm_s_end
@@ -333,12 +375,16 @@ bm_run_simd:
     lea rdi, [rip + bm_msg_scalar]
 .Lbm_s_end:
     call bm_puts
+    pop r13
+    pop r12
+    pop rbx
     ret
 .Lbm_simd_fail:
-    pop rdx
-    pop rcx
     lea rdi, [rip + bm_msg_simd_fail]
     call bm_puts
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 # uint64_t bm_run_seed(void) -> 0 on PASS, non-zero otherwise
@@ -346,12 +392,14 @@ bm_run_seed:
     push r12
     push r13
     push r14
+    push r15
+    sub rsp, 8                  # 8 (ret) + 32 + 8 = 48 (0 mod 16)
     call initrd_run_seed
     # rax = status, rdx = val_or_trap, rcx = depth, r8 = forms
     mov r12, rax
     mov r13, rdx
     mov r14, rcx
-    push r8
+    mov r15, r8
 
     test r12, r12
     jnz .Lbm_seed_err
@@ -360,7 +408,7 @@ bm_run_seed:
 
     lea rdi, [rip + bm_msg_seed_pass]
     call bm_puts
-    pop rdi                     # form_count
+    mov rdi, r15                # form_count
     call bm_put_u64
     lea rdi, [rip + bm_msg_seed_res]
     call bm_puts
@@ -374,13 +422,14 @@ bm_run_seed:
     call bm_puts
 
     xor rax, rax
+    add rsp, 8
+    pop r15
     pop r14
     pop r13
     pop r12
     ret
 
 .Lbm_seed_err:
-    pop r8
     cmp r12, 1
     je .Lbm_seed_none
     lea rdi, [rip + bm_msg_seed_fail]
@@ -390,6 +439,8 @@ bm_run_seed:
     lea rdi, [rip + bm_msg_nl]
     call bm_puts
     mov rax, r12
+    add rsp, 8
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -398,6 +449,8 @@ bm_run_seed:
     lea rdi, [rip + bm_msg_seed_none]
     call bm_puts
     mov rax, 1
+    add rsp, 8
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -409,6 +462,7 @@ bm_run_weights:
     push r12
     push r13
     push r14
+    push r15                    # 8 (ret) + 40 = 48 (0 mod 16)
     mov rbx, rdi
 
     cmp qword ptr [rip + initrd_has_weights], 0
@@ -445,7 +499,7 @@ bm_run_weights:
     mov r12, rax
     mov r13, rdx
     mov r14, rcx
-    push r8
+    mov r15, r8
 
     test r12, r12
     jnz .Lbm_w_fail
@@ -462,8 +516,7 @@ bm_run_weights:
     call bm_puts
     mov rdi, r14
     call bm_put_i64
-    pop rax
-    test rax, rax
+    test r15, r15
     jz .Lbm_w_sc
     lea rdi, [rip + bm_msg_avx2]
     jmp .Lbm_w_end
@@ -472,6 +525,7 @@ bm_run_weights:
 .Lbm_w_end:
     call bm_puts
     xor rax, rax
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -482,6 +536,7 @@ bm_run_weights:
     lea rdi, [rip + bm_msg_w_none]
     call bm_puts
     mov rax, 1
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -489,10 +544,10 @@ bm_run_weights:
     ret
 
 .Lbm_w_fail:
-    pop r8
     lea rdi, [rip + bm_msg_w_fail]
     call bm_puts
     mov rax, r12
+    pop r15
     pop r14
     pop r13
     pop r12
@@ -504,6 +559,7 @@ bm_run_weights:
 bm_run_ignite:
     push r12
     push r13
+    sub rsp, 8                  # 8 (ret) + 16 + 8 = 32 (0 mod 16)
     call bm_run_seed
     mov r12, rax
     mov rdi, qword ptr [rip + bm_last_seed_out]
@@ -517,6 +573,7 @@ bm_run_ignite:
 
     lea rdi, [rip + bm_msg_ign_ready]
     call bm_puts
+    add rsp, 8
     pop r13
     pop r12
     ret
@@ -524,12 +581,13 @@ bm_run_ignite:
 .Lbm_ign_partial:
     lea rdi, [rip + bm_msg_ign_partial]
     call bm_puts
+    add rsp, 8
     pop r13
     pop r12
     ret
 
 .section .rodata
-bm_msg_boot:        .asciz "\n=== IgnisSynth Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.1.0) ===\n"
+bm_msg_boot:        .asciz "\n=== IgnisSynth Bare-Metal Ignition Appliance (ignis0/asm-x86_64/0.2.0) ===\n"
 bm_msg_cpuid:       .asciz "cpu: 64-bit Long Mode (2MiB huge pages) avx2="
 bm_msg_fma:         .asciz " fma="
 bm_msg_f16c:        .asciz " f16c="
@@ -537,6 +595,9 @@ bm_msg_mods:        .asciz "multiboot initrd modules="
 bm_msg_mod_entry:   .asciz "  module["
 bm_msg_mod_bytes:   .asciz "]: bytes="
 bm_msg_mod_unrec:   .asciz "  note: module format unrecognized (expected IGRD, IGSB, or ASMB)\n"
+
+bm_msg_b3_pass:     .asciz "BLAKE3-256 kernel: PASS (empty, abc, 2500B Merkle tree)\n"
+bm_msg_b3_fail:     .asciz "BLAKE3-256 kernel: FAIL vec="
 
 bm_msg_fp_pass:     .asciz "A9.3 fixed-point: PASS Nat("
 bm_msg_fp_d1:       .asciz ") depth1="
@@ -568,14 +629,15 @@ bm_msg_w_fail:      .asciz "initrd weights (.asmbin): FAIL bounds\n"
 bm_msg_ign_ready:   .asciz "APPLIANCE IGNITION: READY (seed + .asmbin verified on bare metal)\n"
 bm_msg_ign_partial: .asciz "APPLIANCE IGNITION: INCOMPLETE (missing or failing initrd payload)\n"
 
-bm_msg_repl_help:   .asciz "Ready (VGA + PS/2 + COM1). Commands: fp | seed | weights | ignite | simd | clear | help | reboot | halt\n"
+bm_msg_repl_help:   .asciz "Ready (VGA + PS/2 + COM1). Commands: fp | blake3 | seed | weights | ignite | simd | clear | help | reboot | halt\n"
 bm_msg_prompt:      .asciz "ignis0-bm> "
-bm_msg_unknown:     .asciz "unknown command (try: help, fp, seed, weights, ignite, simd, clear, reboot, halt)\n"
+bm_msg_unknown:     .asciz "unknown command (try: help, fp, blake3, seed, weights, ignite, simd, clear, reboot, halt)\n"
 bm_msg_reboot:      .asciz "Rebooting bare-metal ignition substrate...\n"
 bm_msg_halt:        .asciz "Halting bare-metal ignition substrate.\n"
 bm_msg_nl:          .asciz "\n"
 
 cmd_help:           .asciz "help"
+cmd_blake3:         .asciz "blake3"
 cmd_fp:             .asciz "fp"
 cmd_seed:           .asciz "seed"
 cmd_weights:        .asciz "weights"

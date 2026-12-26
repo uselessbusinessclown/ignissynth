@@ -1,6 +1,6 @@
 [package]
 name = "ignis0"
-version = "0.3.0-compute"
+version = "0.4.0"
 edition = "2021"
 description = "Stage-0 interpreter for IgnisSynth — the ignition substrate named by axiom A9"
 license = "MIT"

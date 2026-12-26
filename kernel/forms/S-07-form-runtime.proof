@@ -72,7 +72,7 @@
             (Eq
               (BytesOf (CellAt form_hash))
               (BytesOf (CellAt form_hash
-                                (AfterExecute form_hash atid inputs))))))))
+                                (AfterExecute form_hash atid inputs)))))))
 
       :tree
         (ForallI :var (form_hash : Hash)
@@ -129,7 +129,7 @@
           (Implies (CleanAttention s)
             (Eq
               (HashOf (StepN s q))
-              (HashOf (ResumeN (HashOf s) q)))))))
+              (HashOf (ResumeN (HashOf s) q))))))
 
       :tree
         (ForallI :var (s : ExecState)
@@ -159,7 +159,7 @@
                         :args ((Var s))))
                     ; Step 2: seal is hash-deterministic.
                     (S03 :obligation 1
-                      :args ())))))))
+                      :args ()))))))))
 
 
     ; ============================================================
@@ -272,7 +272,7 @@
                               (Cong :n 0 (Refl))
                               (LemmaApp :lemma "S-07/trap-spent-equals-up-to-trap"
                                 :args ((Var atid) (Var state) (Var state'))
-                                (Refl)))))))))))))
+                                (Refl))))))))))))))
 
 
     ; ============================================================
@@ -297,7 +297,7 @@
           (Implies (Eq s' (Step s))
             (Subset
               (Project s' (Lit "cap_view"))
-              (UnionOfHeldAndAttenuated (Project s (Lit "cap_view"))))))))
+              (UnionOfHeldAndAttenuated (Project s (Lit "cap_view")))))))
 
       :tree
         (ForallI :var (s : ExecState)
@@ -315,7 +315,7 @@
                 ; could break the obligation.
                 (LemmaApp :lemma "IL/no-MINT-opcode"
                   :args ()
-                  (Refl))))))
+                  (Refl)))))))
 
 
     ; ============================================================

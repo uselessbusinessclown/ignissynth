@@ -162,7 +162,7 @@
                   ; one ignite minted, which is RootCapHash. The
                   ; lemma's own discharge is part of S-02's proof.
                   (S02 :obligation 1
-                    :args ((Var state))))))))))
+                    :args ((Var state)))))))))
 
 
     ; ============================================================

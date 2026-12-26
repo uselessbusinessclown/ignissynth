@@ -1,8 +1,8 @@
 # ignis0-asm/core/constants.inc
 # Shared constants for the IgnisSynth pure x86-64 assembly stage-0 substrate
-# (ignis0/asm-x86_64/0.1.0). Exact wire parity with ignis0/src/wire.rs.
+# (ignis0/asm-x86_64/0.2.0). Exact wire parity with ignis0/src/wire.rs.
 
-# Value tags (matching wire.rs read_value_nom)
+# Value tags (matching wire.rs Cursor::read_value)
 .equ VAL_UNIT,          0x00
 .equ VAL_BOOL,          0x01
 .equ VAL_NAT,           0x02
@@ -11,7 +11,7 @@
 .equ VAL_CELL,          0x05
 .equ VAL_CONT,          0x06
 
-# Opcode tags (matching wire.rs read_opcode_nom)
+# Opcode tags (matching wire.rs Cursor::read_opcode)
 .equ OP_PUSH,           0x00
 .equ OP_POP,            0x01
 .equ OP_LOAD,           0x02

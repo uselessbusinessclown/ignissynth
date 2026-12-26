@@ -85,7 +85,7 @@
         (Implies (Reachable state)
           (Forall {c : CapId}
             (Implies (Holds c HEPHAISTION_MIND_ID state)
-              (DerivableFromIgnitionCaps c HEPHAISTION_IGNITION_CAPS))))))
+              (DerivableFromIgnitionCaps c HEPHAISTION_IGNITION_CAPS)))))
 
       :tree
         (ForallI :var (state : CapForest)
@@ -102,7 +102,7 @@
                   ; initial cap_view, by S-02 obligation 2
                   ; (attenuation monotonicity).
                   (S02 :obligation 2
-                    :args ((Var c) HEPHAISTION_MIND_ID)))))))
+                    :args ((Var c) HEPHAISTION_MIND_ID))))))))
 
 
     ; ============================================================
@@ -130,7 +130,7 @@
         (Implies
           (And (HephaistionEpochCalled e)
                (Ge (HephaistionRootBudgetAtEpoch e) HEARTBEAT_QUANTUM))
-          (Eq (CountHeartbeatsAtEpoch e) (Lit 1)))))
+          (Eq (CountHeartbeatsAtEpoch e) (Lit 1))))
 
       :tree
         (ForallI :var (e : Nat)
@@ -151,7 +151,7 @@
               ; Step 2: the heartbeat reservation guarantees
               ; this APPEND has its quantum.
               (S05 :obligation 1
-                :args ((Var e))))))
+                :args ((Var e)))))))
 
 
     ; ============================================================
@@ -178,7 +178,7 @@
               (Not (Exists {entry : Entry}
                      (And (Eq (Project entry (Lit "kind")) (Lit "Heartbeat"))
                           (And (Eq (Project entry (Lit "author")) HEPHAISTION_MIND_ID)
-                               (Eq (Project entry (Lit "epoch")) e))))))))))
+                               (Eq (Project entry (Lit "epoch")) e)))))))))
 
       :tree
         (ForallI :var (e : Nat)
@@ -194,7 +194,7 @@
                 ; (why-query soundness/completeness, which
                 ; specifies the back-index walks).
                 (S04 :obligation 4
-                  :args ((Var e)))))))
+                  :args ((Var e))))))))
 
 
     ; ============================================================
@@ -216,7 +216,7 @@
         (Implies (Reachable state)
           (Not (Exists {c : Cap}
                  (And (Eq (Project c (Lit "holder")) HEPHAISTION_MIND_ID)
-                      (Not (DerivedFromAttenuateChain c HEPHAISTION_IGNITION_CAPS state))))))))
+                      (Not (DerivedFromAttenuateChain c HEPHAISTION_IGNITION_CAPS state)))))))
 
       :tree
         (ForallI :var (state : CapForest)
@@ -239,7 +239,7 @@
                   ; with S-07 #4 for the per-opcode case
                   ; analysis.
                   (S07 :obligation 4
-                    :args ((Var state))))))))
+                    :args ((Var state)))))))))
 
 
     ; ============================================================
@@ -262,7 +262,7 @@
       (Forall {e : Nat}
         (Le
           (TotalAttentionSpentInEpoch e HEPHAISTION_MIND_ID)
-          HEPHAISTION_EPOCH_BUDGET)))
+          HEPHAISTION_EPOCH_BUDGET))
 
       :tree
         (ForallI :var (e : Nat)
@@ -275,7 +275,7 @@
               ; sequence in synthesis/SEED.md step 4).
               (Refl))
             (S05 :obligation 1
-              :args ((Var e)))))
+              :args ((Var e))))))
 
 
     ; ============================================================
@@ -301,7 +301,7 @@
                (And (InWeave entry)
                     (Eq (Project entry (Lit "author")) HEPHAISTION_MIND_ID)))
           (Not (Eq (Project entry (Lit "target_form_hash"))
-                   (Lit PROOF_CHECKER_HASH))))))
+                   (Lit PROOF_CHECKER_HASH)))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -318,7 +318,7 @@
               ; Hypothesised APPEND. The equality branch
               ; APPENDs a RejectedHypothesis entry (NOT a
               ; Hypothesised entry) and JMPs to :done.
-              (Refl))))
+              (Refl)))))
 
 
     ; ============================================================
@@ -349,7 +349,7 @@
                  (HephaistionReplacementInProgress moment))
             (Exists {holder : MindId}
               (And (Holds (VigilCapFor form_with_vigil) holder (StateAt moment))
-                   (LiveMind holder (StateAt moment))))))))
+                   (LiveMind holder (StateAt moment)))))))
 
       :tree
         (ForallI :var (form_with_vigil : Hash)
@@ -369,7 +369,7 @@
                 ; replacement. Composes with S-09 obligations
                 ; 1 and 4 for the per-act atomicity.
                 (S09 :obligation 1
-                  :args ((Var form_with_vigil)))))))
+                  :args ((Var form_with_vigil))))))))
 
 
     ; ============================================================
@@ -399,7 +399,7 @@
             (NonEmpty (Project entry (Lit "grounding")))
             (Subset
               (Project entry (Lit "grounding"))
-              (OriginalGroundingOf (Project entry (Lit "form_hash_before"))))))))
+              (OriginalGroundingOf (Project entry (Lit "form_hash_before")))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -423,7 +423,7 @@
                 ; ~115-130: there is no UNION operation, no
                 ; "ADD axiom" call. The result is precisely
                 ; the projected vector.
-                (Refl)))))
+                (Refl))))))
 
   )
 

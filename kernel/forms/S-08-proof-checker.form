@@ -215,11 +215,9 @@
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=1                          ; → derivation Form hash
-    LOAD    4
-    LOAD    0
-    SWAP
-    POP                                       ; (the lemma_lib slot is reserved for derivations
-                                              ;  that need to consult the abstract-model lemmas)
+    STORE   7                                 ; locals[7] := derivation Form hash
+    LOAD    4                                 ; arg0: premises
+    LOAD    7                                 ; target Form hash on top for CALLI 1
     CALL    h=$ /n=1                          ; → derived conclusion
     STORE   6
 

@@ -105,12 +105,12 @@
   plus A9.3 fixed-point check (A9.4), but never absent from a running
   habitat.
 - **`ignis0-asm`** — The 100% pure x86-64 assembly implementation of
-  stage-0 (`ignis0/asm-x86_64/0.1.0`, zero C, zero `libc`), shipping a
-  14 KB static Linux ELF, an 18 KB bootable zero-OS Multiboot 1
-  bare-metal ignition appliance kernel (with VGA scrolling, PS/2 keyboard,
-  and COM1 REPL), and a 12.3 MB hybrid BIOS + UEFI ISO
-  (`v0.3.0-appliance-iso`). Cross-verified against Rust `ignis0` by
-  `ignis0 asm-verify`.
+  stage-0 (`ignis0/asm-x86_64/0.2.0`, zero C, zero `libc`), shipping an
+  18 KB static Linux ELF, a 23 KB bootable zero-OS Multiboot 1
+  bare-metal ignition appliance kernel (with pure-assembly BLAKE3-256 wire
+  verification, VGA scrolling, PS/2 keyboard, auto-probed COM1, and REPL),
+  and a hybrid BIOS + UEFI ISO (`v0.4.0-seed-sealer`). Cross-verified against
+  Rust `ignis0` by `ignis0 asm-verify`.
 - **Ignition fixed-point check** — The necessary-condition test
   from A9.3 that `ignis0` must pass at ignition: direct execution
   of a canonical Form `F` must agree with execution of S-07

@@ -239,6 +239,7 @@
     READSLOT
     CALL    h=$ /n=1
     STORE   2
+    LOAD    2
     LOAD    1
     PUSH    "Parser/cursor_offset"
     SEAL    Hash
@@ -246,8 +247,6 @@
     CALL    h=$ /n=1
     LOAD    0
     ADD
-    LOAD    2
-    SWAP
     MAKEPAIR
     SEAL    Cursor
     RET
@@ -584,8 +583,9 @@
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=1                ; → Hash of matching reader Form
-    LOAD    1
-    SWAP
+    STORE   0                       ; reuse local[0] := reader Form hash
+    LOAD    1                       ; arg0: cursor
+    LOAD    0                       ; target Form hash on top for CALLI 1
     CALL    h=$ /n=1                ; invoke the reader
     RET
   )

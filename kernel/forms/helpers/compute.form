@@ -44,7 +44,11 @@
 ; We STORE them to locals to re-push in the order the capability expects.
 
 (form
+  :type-tag "Form/v1"
   :name "Synthesis/infer"
+  :declared-caps (ignis0/capability/Synthesis/infer/v1)
+  :declared-traps (ENOTHELD ETYPE)
+  :arity 2
   :locals-n 2
   :code (
 
@@ -89,7 +93,11 @@
 ;   output_hash — Hash of Bytes/v1 substance (raw GPU output bytes)
 
 (form
+  :type-tag "Form/v1"
   :name "Compute/gpu"
+  :declared-caps (ignis0/capability/Compute/gpu/v1)
+  :declared-traps (ENOTHELD ETYPE)
+  :arity 3
   :locals-n 3
   :code (
 

@@ -292,11 +292,11 @@ impl<'a> Interpreter<'a> {
             Opcode::Eq => {
                 let b = match s.stack.pop() {
                     Some(v) => v,
-                    None => return StepResult::Trapped(TrapKind::type_mismatch("EQ a")),
+                    None => return StepResult::Trapped(TrapKind::type_mismatch("EQ b")),
                 };
                 let a = match s.stack.pop() {
                     Some(v) => v,
-                    None => return StepResult::Trapped(TrapKind::type_mismatch("EQ b")),
+                    None => return StepResult::Trapped(TrapKind::type_mismatch("EQ a")),
                 };
                 s.stack.push(Value::Bool(a == b));
                 StepResult::Step
@@ -526,10 +526,14 @@ impl<'a> Interpreter<'a> {
 
             // APPEND (EntryHash) → (TipHash)
             // IL.md: call S-04.append(e); trap ESTALE if e.prev ≠ current_tip.
-            // Stage-0: no weave log — every APPEND is unconditionally ESTALE.
+            // Stage-0: validate EntryHash operand, then trap ESTALE (no weave log).
             Opcode::Append => {
                 match s.stack.pop() {
-                    Some(_) => {}
+                    Some(v) => {
+                        if let Err(k) = v.as_hash() {
+                            return StepResult::Trapped(k);
+                        }
+                    }
                     None => {
                         return StepResult::Trapped(TrapKind::type_mismatch("APPEND: empty stack"))
                     }
@@ -539,10 +543,14 @@ impl<'a> Interpreter<'a> {
 
             // WHY (SubstanceHash) → (Vec{EntryHash})
             // IL.md: call S-04.why(s).
-            // Stage-0: no weave log — return empty provenance Vec.
+            // Stage-0: validate SubstanceHash operand, return empty provenance Vec.
             Opcode::Why => {
                 match s.stack.pop() {
-                    Some(_) => {}
+                    Some(v) => {
+                        if let Err(k) = v.as_hash() {
+                            return StepResult::Trapped(k);
+                        }
+                    }
                     None => {
                         return StepResult::Trapped(TrapKind::type_mismatch("WHY: empty stack"))
                     }
@@ -650,13 +658,31 @@ impl<'a> Interpreter<'a> {
             // BINDSLOT (name_hash, form_hash) → ()
             // IL.md: atomically advance name_hash → form_hash; trap
             //         EUNAUTHORISED if no kernel mutation cap held.
-            // Stage-0: no Form has ever been granted the kernel mutation
-            //          cap (S-01/ignite has not run). Always EUNAUTHORISED.
+            // Stage-0: validate both Hash operands on stack, then trap
+            //          EUNAUTHORISED (no kernel mutation cap at stage-0).
             Opcode::BindSlot => {
-                // Pop both args to maintain stack discipline before trapping.
-                // form_hash is on top, name_hash is below.
-                let _ = s.stack.pop(); // form_hash
-                let _ = s.stack.pop(); // name_hash
+                let form_val = match s.stack.pop() {
+                    Some(v) => v,
+                    None => {
+                        return StepResult::Trapped(TrapKind::type_mismatch(
+                            "BINDSLOT: empty stack (form_hash)",
+                        ))
+                    }
+                };
+                if let Err(k) = form_val.as_hash() {
+                    return StepResult::Trapped(k);
+                }
+                let name_val = match s.stack.pop() {
+                    Some(v) => v,
+                    None => {
+                        return StepResult::Trapped(TrapKind::type_mismatch(
+                            "BINDSLOT: empty stack (name_hash)",
+                        ))
+                    }
+                };
+                if let Err(k) = name_val.as_hash() {
+                    return StepResult::Trapped(k);
+                }
                 StepResult::Trapped(TrapKind::EUnauthorised)
             }
 

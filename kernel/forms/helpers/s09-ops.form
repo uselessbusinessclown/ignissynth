@@ -948,7 +948,7 @@
     CALL    h=$ /n=1                     ; → Hash
 
     ;; Compare to the S-08 proof-checker Form hash.
-    PUSH    S-08_PROOF_CHECKER_HASH
+    PUSH    PROOF_CHECKER_HASH
     EQ
     RET
   )

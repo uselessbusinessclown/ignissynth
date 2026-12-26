@@ -33,13 +33,18 @@ A compilable, testable Rust implementation that:
 5. Implements both an in-memory `SubstanceStore` and a persistent
    HAMT `TrieStore` (`src/store.rs`, matching `kernel/types/Trie.md`
    and `S-03`'s substitutive BLAKE3 `digest` contract).
-6. Pairs with [`../ignis0-asm/`](../ignis0-asm/) (the 18 KB zero-OS
-   pure x86-64 Multiboot 1 ignition appliance) via A9.4 cross-substrate
-   verification (`asm-verify`), a budget-bounded proof-gated RSI harness
-   (`rsi-demo`, enforcing `S-05` `Opcode::Split` + `verify_strict`), a
-   controlled held-out allocator benchmark with an independent `I6`/`I7`
-   conservation checker (`bench-allocator`), and the `IGRD` v1 Multiboot
-   initrd packager (`pack-appliance`).
+6. Pairs with [`../ignis0-asm/`](../ignis0-asm/) (the 23 KB zero-OS
+   pure x86-64 Multiboot 1 ignition appliance with pure-assembly BLAKE3-256)
+   via A9.4 cross-substrate verification (`asm-verify`), a budget-bounded
+   proof-gated RSI harness (`rsi-demo`, enforcing `S-05` `Opcode::Split` +
+   `verify_strict` with A2/I2 parent capability monotonicity), a controlled
+   held-out allocator benchmark with an independent `I6`/`I7` conservation
+   checker (`bench-allocator`), and the `IGRD` v1 Multiboot initrd packager
+   (`pack-appliance`).
+7. Compiles and seals all 39 s-expression `.form` files (287 Forms across
+   `S-01..S-11` + 28 helper files) into canonical, round-trip-verified `ISF1`
+   wire bytes via `src/sealer.rs` (`ignis0 seal-seed`) and supports both
+   line-oriented and s-expression `.form` files in `ignis0 pretty-print`.
 
 ## What this is *not*
 
@@ -47,13 +52,9 @@ A compilable, testable Rust implementation that:
   `AttentionPool`, `SPLIT` preserves its bootstrap `EOverBudget` trap;
   `APPEND` traps `EStale` (no weave log) and `BINDSLOT` traps
   `EUnauthorised` (no kernel mutation cap in stage-0).
-- An s-expression compiler for `kernel/forms/S-01..S-11.form`.
-  `parser::parse_form_lines` reads line-oriented scaffold text;
-  compiling the prose s-expression seed Forms and resolving
-  `$$BLAKE3$$` placeholders in `manifest.json` into `IGSB` wire
-  bundles is the `v0.5.0-build` milestone.
-- A full `S-08` proof checker or ten-step ignition loader. Step 2
-  (A9.3 fixed-point check) and A9.4 cross-substrate verification are
+- A full `S-08` proof checker or ten-step live ignition loader. Step 2
+  (A9.3 fixed-point check), A9.4 cross-substrate verification, and
+  deterministic `ISF1` sealing of all 287 kernel Forms (`seal-seed`) are
   live; Step 4 (`S-08` proof walker) and Step 5 (K-of-N Ed25519
   inspection signature checks) remain pending.
 
@@ -72,14 +73,15 @@ consistently say "Thirty-five". This scaffold implements all 35.
 
 ```sh
 cd ignis0
-cargo test                                           # full test suite
-cargo run -- fixed-point                             # A9.3 verdict
-cargo run -- asm-verify --asm ../ignis0-asm/build/ignis0-asm  # A9.4 Rust <-> x86-64 parity
-cargo run -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm  # S-05 budget-bounded RSI gating demo
-cargo run -- bench-allocator [--policy-json <file>]           # S-05 vs FIFO held-out & independent I6 checker
-cargo run -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd  # pack Multiboot initrd
-cargo run -- pretty-print ../kernel/forms/helpers/canon-normalise.form
-cargo run -- version
+cargo test --locked                                                           # full test suite
+cargo run --locked -- fixed-point                                             # A9.3 verdict
+cargo run --locked -- seal-seed --kernel ../kernel                            # compile & verify all 287 kernel Forms
+cargo run --locked -- asm-verify --asm ../ignis0-asm/build/ignis0-asm         # A9.4 Rust <-> x86-64 parity
+cargo run --locked -- rsi-demo   --asm ../ignis0-asm/build/ignis0-asm         # S-05 budget-bounded RSI gating demo
+cargo run --locked -- bench-allocator [--policy-json <file>]                  # S-05 vs FIFO held-out & independent I6 checker
+cargo run --locked -- pack-appliance --out ../ignis0-asm/build/ignis-appliance.initrd  # pack Multiboot initrd
+cargo run --locked -- pretty-print ../kernel/forms/helpers/canon-normalise.form
+cargo run --locked -- version
 ```
 
 ### Envelope (derivation-gated execution) commands
@@ -105,12 +107,15 @@ canonical encoding minus this field), `parents`, `rule`,
 `proof_status` (`verified` / `deferred` / `invalid`),
 `open_obligations`, `capabilities`, and a `payload`. The verifier
 refuses any envelope whose hash does not match, whose parents are not
-in the ledger, whose `proof_status` is `invalid`, or whose payload uses
-a capability the envelope does not declare. Verified forms run in full
-mode; deferred forms run in restricted mode (observable-only ops);
-invalid forms are denied at the gate. Promotion paths (`RsiIgnitionHarness`)
-additionally use `verify_strict`, which turns non-empty `open_obligations`
-on a `Verified` form into a hard rejection rather than a warning.
+in the ledger, that claims `rule == "genesis"` with non-empty `parents`,
+whose `proof_status` is `invalid`, or whose payload uses a capability
+the envelope does not declare. Verified forms run in full mode; deferred
+forms run in restricted mode (observable-only ops); invalid forms are
+denied at the gate. Promotion paths (`RsiIgnitionHarness`) additionally
+use `verify_strict`, which turns non-empty `open_obligations` on a
+`Verified` form into a hard rejection and enforces Axiom A2 / Invariant I2
+capability monotonicity (derived forms may only declare capabilities held
+by at least one parent in the ledger).
 
 The `derive` subcommand produces a child envelope whose `form_id` and
 hash are deterministic functions of the parent — re-running `derive`
@@ -119,13 +124,11 @@ with the same parent and rule yields the same child. The child is
 
 The test harness exercises all three levels of the A9.3
 fixed-point check (direct, one-level indirect, two-level
-indirect), the byte-exact wire codec over all 35 opcodes, and
-each opcode's IL-defined outcome (23 integration tests in
-`tests/opcode_tests.rs`, including four CALLI tests that cover
-direct stack-top dispatch, the `READSLOT + CALLI` idiom, and
-the `ETYPE` / `EUNHELD` trap paths). A full `cargo test` pass
-is a necessary (not sufficient) condition for faithful IL
-interpretation.
+indirect), the byte-exact wire codec over all 35 opcodes, all
+287 kernel Forms via `tests/sealer_test.rs`, and each opcode's
+IL-defined outcome (24 integration tests in `tests/opcode_tests.rs`).
+A full `cargo test --locked` pass is a necessary (not sufficient)
+condition for faithful IL interpretation.
 
 ## Layout
 
@@ -147,7 +150,8 @@ ignis0/
     attention_experiment.rs # stage-0 S-05 AttentionPool + held-out benchmark + independent I6/I7 checker
     appliance.rs        # IGRD v1 Multiboot initrd packager (IGSB seed + ASMB .asmbin)
     parser.rs           # line-oriented scaffold parser (pre-wire)
-    wire.rs             # byte-exact wire codec
+    sealer.rs           # s-expression .form compiler & deterministic seed sealer
+    wire.rs             # OOM-safe bounded byte-exact wire codec
     pretty.rs           # Vec<Opcode> → scaffold source text
     fixed_point.rs      # A9.3 three-level check harness
     envelope.rs         # FormEnvelope (derivation-gating control plane)
@@ -157,6 +161,7 @@ ignis0/
     main.rs             # CLI
   tests/
     fixed_point_test.rs # A9.3 direct + indirect integration tests
+    sealer_test.rs      # full 39-file / 287-Form kernel seed sealing tests
     wire.rs             # wire codec round-trip + negative tests
     opcode_tests.rs     # per-opcode IL-outcome integration tests
     envelope_test.rs    # 3 demo scenarios for derivation-gated execution

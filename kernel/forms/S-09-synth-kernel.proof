@@ -75,7 +75,7 @@
                 (And (Eq (Project e (Lit "kind")) (Lit "SynthStage"))
                      (And (Eq (Project e (Lit "stage")) i)
                           (Eq (Project e (Lit "act_id")) a)))))
-              (Lit 1))))))
+              (Lit 1)))))
 
       :tree
         (ForallI :var (a : ActId)
@@ -94,7 +94,7 @@
                 ; the IL bytecode of S-09/synthesize: no JMP
                 ; offset is negative, no CALL is recursive
                 ; into S-09/synthesize itself.
-                (Refl)))))
+                (Refl))))))
 
 
     ; ============================================================
@@ -116,7 +116,7 @@
           (Implies
             (And (Lt i j)
                  (And (StagePresent a i) (StagePresent a j)))
-            (Lt (WeaveIndexOfStage a i) (WeaveIndexOfStage a j))))))
+            (Lt (WeaveIndexOfStage a i) (WeaveIndexOfStage a j)))))
 
       :tree
         (ForallI :var (a : ActId)
@@ -132,7 +132,7 @@
                   ; (append totality) gives us strictly monotone
                   ; weave indices for sequential APPENDs.
                   (S04 :obligation 2
-                    :args ()))))))
+                    :args ())))))))
 
 
     ; ============================================================
@@ -165,7 +165,7 @@
                   (Not (StagePresent a j))))
               (Not (Exists {entry : Entry}
                      (And (Eq (Project entry (Lit "kind")) (Lit "Synthesized"))
-                          (Eq (Project entry (Lit "act_id")) a)))))))))
+                          (Eq (Project entry (Lit "act_id")) a))))))))
 
       :tree
         (ForallI :var (a : ActId)
@@ -233,7 +233,7 @@
                  (And (Eq (Project stage6 (Lit "stage")) (Lit 6))
                       (And (Eq (Project stage6 (Lit "act_id"))
                                 (Project entry (Lit "act_id")))
-                           (Eq (Project stage6 (Lit "verdict")) (Lit "Accept")))))))))
+                           (Eq (Project stage6 (Lit "verdict")) (Lit "Accept"))))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -276,7 +276,7 @@
                (InWeave entry))
           (Holds (Lit KERNEL_MUTATION_CAP_ID)
                  (Project entry (Lit "synth_attention_mind"))
-                 (StateAtAppend entry)))))
+                 (StateAtAppend entry))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -323,7 +323,7 @@
             (Forall {state : StoreModel}
               (Implies (And (Reachable state)
                             (InWeave entry))
-                (Member loser (CellsOf state))))))))
+                (Member loser (CellsOf state)))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -352,7 +352,7 @@
                     ; in the weave.
                     (LemmaApp :lemma "S-09/synthesized-entry-pins-stage5-record"
                       :args ((Var entry))
-                      (Refl))))))))
+                      (Refl)))))))))
 
 
     ; ============================================================
@@ -375,7 +375,7 @@
       (Forall {a : ActId}
         (Le
           (TotalAttentionSpent a)
-          (MetaBudgetOf a))))
+          (MetaBudgetOf a)))
 
       :tree
         (ForallI :var (a : ActId)
@@ -388,7 +388,7 @@
               ; A_synth child budget.
               (Refl))
             (S05 :obligation 1
-              :args ((Var a)))))
+              :args ((Var a))))))
 
 
     ; ============================================================

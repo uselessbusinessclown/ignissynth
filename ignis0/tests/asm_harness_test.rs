@@ -181,8 +181,9 @@ fn cross_substrate_verification_when_ignis0_asm_is_built() {
     assert_eq!(report.a9_3_direct_nat, 43);
     assert_eq!(report.a9_3_indirect_1_depth, 2);
     assert_eq!(report.a9_3_indirect_2_depth, 3);
-    assert_eq!(report.differential_cases_passed, 6);
-    assert!(report.asm_info_line.contains("ignis0/asm-x86_64/0.1.0"));
+    assert_eq!(report.differential_cases_passed, 8);
+    assert!(report.asm_info_line.contains("ignis0/asm-x86_64/0.2.0"));
+    assert!(report.blake3_selftest_line.contains("blake3-256: PASS"));
     assert!(report.simd_selftest_line.contains("simd-q8: PASS"));
 
     // Also verify end-to-end RSI promotion gated on live ignis0-asm verification!

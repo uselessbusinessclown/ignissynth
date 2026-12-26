@@ -550,3 +550,44 @@ fn calli_traps_eunheld_for_unregistered_hash() {
         verdict
     );
 }
+
+#[test]
+fn append_why_and_bindslot_validate_hash_operands() {
+    let mut store = SubstanceStore::new();
+
+    let v_append = run_single(Opcode::Append, vec![Value::Nat(7)], &mut store);
+    assert!(
+        matches!(v_append, ExecVerdict::Trapped(TrapKind::EType(_))),
+        "APPEND on non-Hash must trap EType, got {:?}",
+        v_append
+    );
+
+    let v_why = run_single(Opcode::Why, vec![Value::Bool(true)], &mut store);
+    assert!(
+        matches!(v_why, ExecVerdict::Trapped(TrapKind::EType(_))),
+        "WHY on non-Hash must trap EType, got {:?}",
+        v_why
+    );
+
+    let v_bind_top = run_single(
+        Opcode::BindSlot,
+        vec![Value::Nat(1), Value::Hash(Hash::of(b"slot"))],
+        &mut store,
+    );
+    assert!(
+        matches!(v_bind_top, ExecVerdict::Trapped(TrapKind::EType(_))),
+        "BINDSLOT with non-Hash form_hash must trap EType, got {:?}",
+        v_bind_top
+    );
+
+    let v_bind_name = run_single(
+        Opcode::BindSlot,
+        vec![Value::Hash(Hash::of(b"form")), Value::Nat(2)],
+        &mut store,
+    );
+    assert!(
+        matches!(v_bind_name, ExecVerdict::Trapped(TrapKind::EType(_))),
+        "BINDSLOT with non-Hash slot name must trap EType, got {:?}",
+        v_bind_name
+    );
+}

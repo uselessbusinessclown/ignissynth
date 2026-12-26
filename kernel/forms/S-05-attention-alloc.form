@@ -250,18 +250,17 @@
     CALL    h=$ /n=2
     STORE   3                           ; AttentionRecord
 
-    ;; Re-check cap.
-    LOAD    3
-    PUSH    "S-05/proj/cap_id"
-    SEAL    Hash
-    READSLOT
-    CALL    h=$ /n=1
+    ;; Re-check cap (push mind_id then cap_id in (mind_id, cap_id) order).
     LOAD    3
     PUSH    "S-05/proj/mind_id"
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=1
-    SWAP                                ; want (mind_id, cap_id) order
+    LOAD    3
+    PUSH    "S-05/proj/cap_id"
+    SEAL    Hash
+    READSLOT
+    CALL    h=$ /n=1
     PUSH    "S-02/holds"
     SEAL    Hash
     READSLOT

@@ -22,17 +22,18 @@ Three artefacts live in this repo:
    capability dispatch).
 
 3. **The `ignis0-asm` pure x86-64 assembly stage-0 substrate** (`ignis0-asm/`)
-   — a zero-C, zero-`libc` 14 KB static Linux ELF and 18 KB bootable
+   — a zero-C, zero-`libc` 18 KB static Linux ELF and 23 KB bootable
    Multiboot 1 bare-metal ignition appliance kernel. Its attack surface is
    intentionally minimal (no OS, no network stack, no filesystem, static
-   BSS tables, strict bounds checks on `ISF1`/`IGRD`/`IGSB`/`ASMB` inputs).
+   BSS tables, pure-assembly BLAKE3-256 cryptographic wire-hash verification,
+   and overflow-safe bounds checks on `ISF1`/`IGRD`/`IGSB`/`ASMB` inputs).
 
 Per axiom A9.2, both `ignis0` and `ignis0-asm` are *external* substrates
 that IgnisSynth depends on. They live in this repo during the scaffold phase.
 
 ## Non-goals for the stage-0 scaffold
 
-`ignis0` v0.x and `ignis0-asm` v0.1 are research scaffolds. The following
+`ignis0` v0.x and `ignis0-asm` v0.2 are research scaffolds. The following
 are **explicitly out of scope** and should not be assumed to hold:
 
 - **No OS-level sandboxing in `ignis0`.** `ignis0` runs Forms in-process.
@@ -43,9 +44,10 @@ are **explicitly out of scope** and should not be assumed to hold:
 - **No full `S-08` proof checker.** Step 4 of the ignition sequence
   (`kernel/IGNITION-BOOTSTRAP.md` § Step 4) is not yet running inside the
   habitat. `FormEnvelope` (`ignis0/src/verify.rs`) enforces derivation
-  lineage, canonical BLAKE3 hashes, capability containment, and coarse
-  `ProofStatus` gating, while full natural-deduction proof walking awaits
-  `v0.5.0-build`.
+  lineage, canonical BLAKE3 hashes, parent capability monotonicity (A2/I2
+  in `verify_strict`), capability containment, and coarse `ProofStatus`
+  gating, while full natural-deduction proof walking awaits live seed
+  execution.
 - **No signed substances.** There is no signature step on `S-03.seal`
   and no signature check on `S-03.read`. Substance hashes attest to byte
   content, not provenance.
@@ -75,13 +77,14 @@ patch x86-64 machine code or touch hardware registers at runtime:
 
 - Every LLM synthesis output is treated as an untrusted byte sequence,
   parsed into a `FormEnvelope`, and gated by `verify::verify_strict`
-  (canonical BLAKE3 hash, parent linkage, declared capabilities,
-  `ProofStatus::Verified`, and **zero unresolved `open_obligations`**) plus
-  optional live `ignis0-asm` A9.4 cross-substrate verification before
-  promotion (`ignis0/src/rsi_harness.rs`).
+  (canonical BLAKE3 hash, parent linkage, declared capabilities, **Axiom
+  A2 / Invariant I2 parent capability monotonicity**, `ProofStatus::Verified`,
+  and **zero unresolved `open_obligations`**) plus optional live `ignis0-asm`
+  A9.4 cross-substrate verification before promotion (`ignis0/src/rsi_harness.rs`).
 - Every RSI synthesis epoch divides a fixed root budget via IL `Opcode::Split`
   backed by `AttentionPool` (`I6` conservation); exceeding the fixed budget
-  traps `EOverBudget` *before* invoking the model.
+  traps `EOverBudget` *before* invoking the model, and any post-`Split`
+  invocation trap dissolves the child token cleanly with zero tick leakage.
 - Allocator policy proposals are checked by `IndependentConservationChecker`
   (`ignis0/src/attention_experiment.rs`), which ignores self-declared
   `Verified` labels and independently verifies `I6` conservation, memory
@@ -112,17 +115,20 @@ patch x86-64 machine code or touch hardware registers at runtime:
 
 ## Wire codec, Multiboot initrd & ISO attack surface
 
-- **`ignis0/src/wire.rs`** decodes `ISF1` Form bytes and is backed by the
-  `cargo-fuzz` harness under `ignis0/fuzz/` (`decode_form`, `parse_form_lines`)
-  plus 1,024-form randomized round-trip tests in `ignis0/tests/wire.rs`.
-- **`ignis0-asm/core/il_vm.S` & `core/initrd.S`** run in ring 0 on bare
-  metal with zero dynamic allocation; every ULEB128 read, opcode fetch,
-  stack/local index, `IGRD` slice offset/length, and `ASMB` weight-matrix
-  bound is checked against the module's physical bounds before dereferencing.
-  Note that `ignis0-asm` trusts the Multiboot bootloader to supply an
-  uncorrupted initrd and does not yet verify trailing BLAKE3 hashes inside
-  assembly (BLAKE3 verification is performed by `ignis0` during packing and
-  A9.4 cross-checks).
+- **`ignis0/src/wire.rs`** decodes `ISF1` Form bytes via a bounded zero-panic
+  cursor that validates canonical minimal-byte LEB128, checks `u128` 19th-byte
+  overflow bits, caps all `Vec::with_capacity` allocations against remaining
+  input bytes (preventing OOM DoS from crafted counts), verifies the trailing
+  BLAKE3-256 self-hash, and reports exact `WireError` variants. Backed by the
+  `cargo-fuzz` harness under `ignis0/fuzz/` plus 1,024-form randomized
+  round-trip tests in `ignis0/tests/wire.rs`.
+- **`ignis0-asm/core/il_vm.S`, `core/blake3.S` & `core/initrd.S`** run in ring 0
+  on bare metal with zero dynamic allocation; `vm_register_wire` cryptographically
+  verifies every `ISF1` Form's trailing 32-byte BLAKE3-256 hash using pure
+  x86-64 assembly (`core/blake3.S`), validates the entire opcode stream with
+  zero trailing garbage, and applies overflow-safe bounds checks to every
+  ULEB128 read, `declared_caps` slice, `skip_string`, `OP_TRAP` tag, `IGRD`
+  slice, and `ASMB` weight-matrix access before dereferencing.
 - **Bootable ISO releases (`ignissynth-ignition-appliance.iso`)** are built
   from source in GitHub Actions (`.github/workflows/release-iso.yml`),
   live-boot verified in QEMU (`-cdrom`), and accompanied by a `.sha256`

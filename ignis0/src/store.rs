@@ -410,13 +410,11 @@ impl TrieStore {
                 } else {
                     let mut nch = children.clone();
                     nch[idx] = new_child;
-                    Ok((
-                        Rc::new(Node::Branch {
-                            bitmap: *bitmap,
-                            children: nch,
-                        }),
-                        removed,
-                    ))
+                    // Re-apply collapse: if `children[idx]` was a Branch that
+                    // just collapsed into a lone Leaf and this Branch had only
+                    // that one child, lift the Leaf up to preserve canonical
+                    // HAMT structure (S-03 obligation 5: digest substitutivity).
+                    Ok((TrieStore::collapse(*bitmap, nch), removed))
                 }
             }
         }
@@ -796,5 +794,66 @@ mod tests {
         let trie = TrieStore::new();
         let _ = digest_of(&map);
         let _ = digest_of(&trie);
+    }
+
+    #[test]
+    fn unpin_collapses_deep_prefix_collisions_to_canonical_digest() {
+        // Deterministically find keys whose content hashes share 2 consecutive
+        // 5-bit HAMT chunks (10 leading bits) so inserting them creates nested
+        // Branch -> Branch -> [Leaf, Leaf] chains. Unpinning one must bubble
+        // the surviving Leaf all the way up to the root so digest() matches a
+        // freshly-built trie containing only the surviving key.
+        let mut by_10bit: std::collections::BTreeMap<u16, Vec<u128>> =
+            std::collections::BTreeMap::new();
+        let mut pair: Option<(u128, u128)> = None;
+        for n in 0..4096u128 {
+            let h = Hash::of(&canonical_bytes("T/v1", &nat(n)));
+            let prefix = ((chunk(&h, 0) as u16) << 5) | (chunk(&h, 1) as u16);
+            let entry = by_10bit.entry(prefix).or_default();
+            entry.push(n);
+            if entry.len() == 2 {
+                pair = Some((entry[0], entry[1]));
+                break;
+            }
+        }
+        let (a, b) =
+            pair.expect("pigeonhole guarantees a 10-bit prefix collision within 4096 keys");
+
+        let mut trie = TrieStore::new();
+        let ha = trie.seal("T/v1", nat(a));
+        let hb = trie.seal("T/v1", nat(b));
+        assert_eq!(chunk(&ha, 0), chunk(&hb, 0));
+        assert_eq!(chunk(&ha, 1), chunk(&hb, 1));
+
+        // Unpin `a`; surviving `b` must collapse from depth 2 back to root Leaf.
+        trie.unpin(&ha).unwrap();
+        let mut direct_b = TrieStore::new();
+        direct_b.seal("T/v1", nat(b));
+        assert_eq!(
+            trie.digest(),
+            direct_b.digest(),
+            "deep HAMT collision unpin must collapse single-leaf branches to canonical root"
+        );
+
+        // Also test with a third sibling in a different top-level slot so the
+        // collapsed Leaf sits under a 2-child root Branch rather than the root.
+        let mut c = 0u128;
+        while chunk(&Hash::of(&canonical_bytes("T/v1", &nat(c))), 0) == chunk(&ha, 0) {
+            c += 1;
+        }
+        let mut trie2 = TrieStore::new();
+        let ha2 = trie2.seal("T/v1", nat(a));
+        trie2.seal("T/v1", nat(b));
+        trie2.seal("T/v1", nat(c));
+        trie2.unpin(&ha2).unwrap();
+
+        let mut direct_bc = TrieStore::new();
+        direct_bc.seal("T/v1", nat(b));
+        direct_bc.seal("T/v1", nat(c));
+        assert_eq!(
+            trie2.digest(),
+            direct_bc.digest(),
+            "sub-branch HAMT collision unpin must collapse to match direct-insert digest"
+        );
     }
 }

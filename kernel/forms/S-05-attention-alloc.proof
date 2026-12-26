@@ -72,7 +72,7 @@
               (Add
                 (Project A (Lit "budget_remaining"))
                 (SumChildSubtreeBudget A state))
-              (Project A (Lit "budget_at_creation")))))))
+              (Project A (Lit "budget_at_creation"))))))
 
       :tree
         (ForallI :var (A : Attention)
@@ -128,7 +128,7 @@
                         ; the global pool. Composes with
                         ; obligation 5 below.
                         (S05 :obligation 5
-                          :args ((Var A) (Var state)))))))))))))
+                          :args ((Var A) (Var state))))))))))))
 
 
     ; ============================================================
@@ -158,7 +158,7 @@
                    (Project entry (Lit "mind_id"))
                    (StateAtAppend entry))
             (PredicateEvaluatesTrue (Project entry (Lit "cap_id"))
-                                    (Project entry (Lit "goal")))))))
+                                    (Project entry (Lit "goal"))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -172,7 +172,7 @@
               ; on the path where holds returned true. Lifted
               ; through S-02 obligation 4.
               (S02 :obligation 4
-                :args ((Project (Var entry) (Lit "cap_id")))))))
+                :args ((Project (Var entry) (Lit "cap_id"))))))))
 
 
     ; ============================================================
@@ -200,7 +200,7 @@
             (Not (Exists {entry : Entry}
                    (And (And (NewlyAppended entry state state')
                              (Eq (Project entry (Lit "kind")) (Lit "Granted")))
-                        (Eq (Project entry (Lit "attention_id")) A))))))))
+                        (Eq (Project entry (Lit "attention_id")) A)))))))
 
       :tree
         (ForallI :var (A : Attention)
@@ -226,7 +226,7 @@
                       ; iterate exclusively over that vec, so
                       ; an A not in YieldedSet has no path to a
                       ; grant_quantum call in this tick.
-                      (Refl))))))))))
+                      (Refl)))))))))
 
 
     ; ============================================================
@@ -256,7 +256,7 @@
           (Forall {E : Nat}
             (Implies
               (And (Eq S S') (And (Eq C C') (And (Eq E E))))
-              (Eq (NextTickAppends S C E) (NextTickAppends S' C' E)))))))
+              (Eq (NextTickAppends S C E) (NextTickAppends S' C' E))))))
 
       :tree
         (ForallI :var (S : Forest)
@@ -294,7 +294,7 @@
                           ; (no forging) — S-05 cannot acquire
                           ; such a cap during a tick because the
                           ; IL has no MINT opcode.
-                          (Refl))))))))))))
+                          (Refl)))))))))))
 
 
     ; ============================================================
@@ -331,7 +331,7 @@
                 (Project (LookupAttention (Parent A) state') (Lit "budget_remaining"))
                 (Add
                   (Project (LookupAttention (Parent A) state) (Lit "budget_remaining"))
-                  (SubtreeBudget A state))))))))
+                  (SubtreeBudget A state)))))))
 
       :tree
         (ForallI :var (A : Attention)
@@ -391,7 +391,7 @@
             (Eq
               (BudgetRemainingAfter entry)
               (Sub (BudgetRemainingAtGrant entry)
-                   (Project entry (Lit "q"))))))))
+                   (Project entry (Lit "q")))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -412,7 +412,7 @@
                 ; the forest/deduct helper subtracts q from
                 ; A.budget_remaining via a single persistent
                 ; trie update. The new budget = old budget - q.
-                (Refl)))))
+                (Refl))))))
 
   )
 

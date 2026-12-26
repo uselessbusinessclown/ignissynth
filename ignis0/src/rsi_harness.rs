@@ -264,9 +264,18 @@ impl RsiIgnitionHarness {
                 ));
             }
             ExecVerdict::Trapped(k) => {
+                // If Opcode::Split already succeeded before a subsequent opcode
+                // (e.g. Opcode::Invoke) trapped, dissolve the child attention
+                // token sitting at stack[0] so zero ticks leak from the I6 pool.
+                if let Some(&Value::Hash(leaked_att)) = state.top().stack.first() {
+                    self.attention.dissolve(leaked_att);
+                }
                 return Err(format!("IL synthesis invocation trapped: {}", k));
             }
             other => {
+                if let Some(&Value::Hash(leaked_att)) = state.top().stack.first() {
+                    self.attention.dissolve(leaked_att);
+                }
                 return Err(format!(
                     "unexpected IL verdict during synthesis: {:?}",
                     other
@@ -281,15 +290,22 @@ impl RsiIgnitionHarness {
 
         let raw_candidate = match self.store.read(&output_hash) {
             Ok(Value::Bytes(b)) => b,
-            other => return Err(format!("expected Bytes completion, got {:?}", other)),
+            other => {
+                self.attention.dissolve(att_id);
+                return Err(format!("expected Bytes completion, got {:?}", other));
+            }
         };
 
         // Account for synthesis compute cost from the split child budget, then
         // dissolve unused budget back to the root pool (S-05 I6 conservation).
         let split_budget = self.per_epoch_budget;
-        let spend_ticks = (10u64.saturating_add((raw_candidate.len() as u64) / 64))
-            .min(split_budget)
-            .max(1);
+        let spend_ticks = if split_budget == 0 {
+            0
+        } else {
+            (10u64.saturating_add((raw_candidate.len() as u64) / 64))
+                .min(split_budget)
+                .max(1)
+        };
         let _ = self.attention.spend(att_id, spend_ticks);
         let _returned_to_root = self.attention.dissolve(att_id);
 
@@ -589,7 +605,9 @@ mod tests {
 
     #[test]
     fn rsi_refuses_to_promote_deferred_candidate() {
-        let genesis = make_genesis();
+        let mut genesis = make_genesis();
+        genesis.capabilities = vec![IO_FS_CAP.into()];
+        let genesis = genesis.with_canonical_hash();
         let genesis_clone = genesis.clone();
 
         let cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
@@ -615,13 +633,82 @@ mod tests {
         let rec = harness.run_epoch("propose-unproven").unwrap();
         assert!(
             rec.verify_admitted,
-            "deferred form is admitted in restricted mode"
+            "deferred form with inherited cap is admitted in restricted mode"
         );
         assert!(
             matches!(rec.decision, RsiDecision::RolledBack { .. }),
             "A7.2 must block promotion of Deferred forms"
         );
         assert_eq!(harness.active().form_id, genesis.form_id);
+    }
+
+    #[test]
+    fn rsi_refuses_capability_escalation_even_when_declared_and_verified() {
+        let genesis = make_genesis();
+        let genesis_clone = genesis.clone();
+
+        let cap = Arc::new(AsmHarnessInferenceCapability::new(AsmHarnessConfig::mock(
+            "rsi-cap-escalate",
+            move |_, _| {
+                let mut child = derive_form(
+                    &genesis_clone,
+                    "mint-io-fs",
+                    Some(Payload {
+                        ops: vec![Op::Write {
+                            path: "/tmp/out".into(),
+                            content: "escalated".into(),
+                        }],
+                    }),
+                );
+                child.proof_status = ProofStatus::Verified;
+                child.capabilities = vec![IO_FS_CAP.into()];
+                child.with_canonical_hash().to_pretty_json()
+            },
+        )));
+
+        let mut harness = RsiIgnitionHarness::new(genesis.clone(), cap, None).unwrap();
+        let rec = harness.run_epoch("attempt-cap-mint").unwrap();
+        assert!(!rec.verify_admitted);
+        assert!(
+            matches!(rec.decision, RsiDecision::RolledBack { ref reason, .. } if reason.contains("capability escalation")),
+            "A2/I2 must reject newly minted capabilities, got {:?}",
+            rec.decision
+        );
+        assert!(rec.i6_conserved);
+        assert_eq!(harness.active().form_id, genesis.form_id);
+    }
+
+    #[test]
+    fn rsi_dissolves_split_budget_when_synthesis_invoke_traps() {
+        let genesis = make_genesis();
+        // Configure a subprocess pointing to a nonexistent binary so INVOKE traps
+        // after Opcode::Split has already carved a child budget.
+        let cfg = AsmHarnessConfig {
+            transport: crate::asm_harness::AsmTransport::Subprocess {
+                binary_path: PathBuf::from("/nonexistent/ignis-llm-binary"),
+                args: vec![],
+            },
+            max_tokens: 64,
+            enforce_determinism: true,
+        };
+        let cap = Arc::new(AsmHarnessInferenceCapability::new(cfg));
+        let mut harness = RsiIgnitionHarness::new(genesis, cap, None)
+            .unwrap()
+            .with_budget(100, 40);
+
+        let err = harness.run_epoch("failing-transport").unwrap_err();
+        assert!(err.contains("trapped"), "expected trap error, got {}", err);
+        assert_eq!(
+            harness.attention_pool().active_children(),
+            0,
+            "child attention token must be dissolved on post-Split trap"
+        );
+        assert_eq!(
+            harness.attention_pool().root_remaining(),
+            100,
+            "all carved ticks must return to root pool on transport trap"
+        );
+        assert!(harness.attention_pool().is_i6_conserved());
     }
 
     #[test]

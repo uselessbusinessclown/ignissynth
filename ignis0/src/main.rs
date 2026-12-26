@@ -36,6 +36,9 @@ use ignis0::parser::parse_form_lines;
 use ignis0::pretty::pretty_print;
 use ignis0::rsi_harness::{RsiDecision, RsiIgnitionHarness};
 use ignis0::runner::{run_envelope, EnvelopeMode, OpDecision};
+use ignis0::sealer::{
+    is_sexp_form_source, pretty_print_sexp_source, seal_kernel_seed, SealerConfig,
+};
 use ignis0::verify::{verify, Ledger, VerifyError};
 
 fn main() -> ExitCode {
@@ -47,10 +50,8 @@ fn main() -> ExitCode {
             run_fixed_point();
             ExitCode::SUCCESS
         }
-        "pretty-print" => {
-            run_pretty_print(&args);
-            ExitCode::SUCCESS
-        }
+        "pretty-print" => run_pretty_print(&args),
+        "seal-seed" => run_seal_seed_cmd(&args),
         "caps" => {
             run_caps();
             ExitCode::SUCCESS
@@ -81,7 +82,9 @@ fn print_help() {
          Usage:\n\
          \n\
              ignis0 fixed-point          Run the A9.3 fixed-point check\n\
-             ignis0 pretty-print <file>  Parse and pretty-print a .form file\n\
+             ignis0 pretty-print <file>  Parse and pretty-print a .form file (line or s-exp)\n\
+             ignis0 seal-seed [--kernel <dir>] [--budget <n>] [--out-manifest <json>] [--out-igsb <file>]\n\
+                                         Compile & round-trip verify all kernel/forms/**/*.form to ISF1\n\
              ignis0 caps                 Print canonical CapIds for built-in capabilities\n\
              ignis0 asm-verify [--asm <bin>]\n\
                                          Run A9.4 cross-substrate check (Rust <-> ignis0-asm)\n\
@@ -172,13 +175,13 @@ fn run_caps() {
     println!("  INVOKE 3");
 }
 
-fn run_pretty_print(args: &[String]) {
+fn run_pretty_print(args: &[String]) -> ExitCode {
     let path = match args.get(2) {
         Some(p) => p,
         None => {
             eprintln!("Usage: ignis0 pretty-print <file>");
-            eprintln!("       <file> must be a line-oriented scaffold .form source.");
-            std::process::exit(1);
+            eprintln!("       Supports both line-oriented and s-expression .form files.");
+            return ExitCode::from(2);
         }
     };
 
@@ -186,22 +189,202 @@ fn run_pretty_print(args: &[String]) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error reading {}: {}", path, e);
-            std::process::exit(1);
+            return ExitCode::from(1);
         }
     };
 
-    match parse_form_lines(&source) {
-        Ok(code) => {
-            println!("; pretty-printed from: {}", path);
-            println!("; {} opcode(s)", code.len());
-            println!();
-            print!("{}", pretty_print(&code));
+    if is_sexp_form_source(&source) {
+        match pretty_print_sexp_source(&source) {
+            Ok(rendered) => {
+                println!("; pretty-printed (s-exp) from: {}", path);
+                println!();
+                print!("{}", rendered);
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("s-exp parse/compile error in {}: {}", path, e);
+                ExitCode::from(1)
+            }
         }
-        Err(e) => {
-            eprintln!("parse error in {}: {}", path, e);
-            std::process::exit(1);
+    } else {
+        match parse_form_lines(&source) {
+            Ok(code) => {
+                println!("; pretty-printed from: {}", path);
+                println!("; {} opcode(s)", code.len());
+                println!();
+                print!("{}", pretty_print(&code));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("parse error in {}: {}", path, e);
+                ExitCode::from(1)
+            }
         }
     }
+}
+
+fn default_kernel_dir() -> PathBuf {
+    let candidate = PathBuf::from("../kernel");
+    if candidate.join("manifest.json").exists() {
+        candidate
+    } else {
+        PathBuf::from("kernel")
+    }
+}
+
+fn run_seal_seed_cmd(args: &[String]) -> ExitCode {
+    let mut kernel_dir: Option<PathBuf> = None;
+    let mut out_manifest: Option<PathBuf> = None;
+    let mut out_igsb: Option<PathBuf> = None;
+    let mut cfg = SealerConfig::default();
+
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--kernel" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("seal-seed: --kernel requires a directory path");
+                    return ExitCode::from(2);
+                };
+                kernel_dir = Some(PathBuf::from(p));
+                i += 2;
+            }
+            "--budget" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("seal-seed: --budget requires a u128 integer");
+                    return ExitCode::from(2);
+                };
+                match v.parse::<u128>() {
+                    Ok(n) => cfg.substrate_budget = n,
+                    Err(_) => {
+                        eprintln!("seal-seed: invalid --budget integer {:?}", v);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--out-manifest" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("seal-seed: --out-manifest requires a file path");
+                    return ExitCode::from(2);
+                };
+                out_manifest = Some(PathBuf::from(p));
+                i += 2;
+            }
+            "--out-igsb" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("seal-seed: --out-igsb requires a file path");
+                    return ExitCode::from(2);
+                };
+                out_igsb = Some(PathBuf::from(p));
+                i += 2;
+            }
+            other => {
+                eprintln!("seal-seed: unrecognised argument {:?}", other);
+                eprintln!(
+                    "Usage: ignis0 seal-seed [--kernel <dir>] [--budget <n>] [--out-manifest <json>] [--out-igsb <file>]"
+                );
+                return ExitCode::from(2);
+            }
+        }
+    }
+
+    let kdir = kernel_dir.unwrap_or_else(default_kernel_dir);
+    let bundle = match seal_kernel_seed(&kdir, &cfg) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("seal-seed: FAIL — {}", e);
+            return ExitCode::from(1);
+        }
+    };
+
+    if let Some(ref path) = out_manifest {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    eprintln!("seal-seed: cannot create {}: {}", parent.display(), e);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        let json = match serde_json::to_string_pretty(&bundle.report) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("seal-seed: JSON encode error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(e) = std::fs::write(path, json.as_bytes()) {
+            eprintln!("seal-seed: cannot write {}: {}", path.display(), e);
+            return ExitCode::from(2);
+        }
+    }
+
+    if let Some(ref path) = out_igsb {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    eprintln!("seal-seed: cannot create {}: {}", parent.display(), e);
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        let entry_index = bundle
+            .artifacts
+            .iter()
+            .position(|a| a.source_rel_path == "forms/S-01-ignite.form" && a.name == "ignite")
+            .unwrap_or(0) as u32;
+        let spec = SeedBundleSpec {
+            forms: bundle
+                .artifacts
+                .iter()
+                .map(|a| a.wire_bytes.clone())
+                .collect(),
+            entry_index,
+            canonical_input: 0,
+            expected_output: None,
+        };
+        let igsb = match pack_igsb(&spec) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("seal-seed: IGSB pack error: {}", e);
+                return ExitCode::from(1);
+            }
+        };
+        if let Err(e) = std::fs::write(path, &igsb) {
+            eprintln!("seal-seed: cannot write {}: {}", path.display(), e);
+            return ExitCode::from(2);
+        }
+    }
+
+    let r = &bundle.report;
+    println!("seal-seed: PASS (all kernel Forms compiled & round-trip verified to ISF1)");
+    println!("  kernel_dir         = {}", kdir.display());
+    println!("  form_files         = {}", r.kernel_files);
+    println!("  forms_sealed       = {}", r.total_forms);
+    println!("  opcodes_lowered    = {}", r.total_opcodes);
+    println!("  wire_bytes_total   = {}", r.total_wire_bytes);
+    println!("  immediates_resolved = {}", r.resolved_immediates.len());
+    println!(
+        "  IGNITED_FORM_HASH  = {}",
+        short_hash(&r.ignited_form_hash)
+    );
+    println!(
+        "  PROOF_CHECKER_HASH = {}",
+        short_hash(&r.proof_checker_hash)
+    );
+    println!(
+        "  trie_store_digest  = {}",
+        short_hash(&r.trie_store_digest)
+    );
+    println!("  seed_merkle_root   = {}", short_hash(&r.seed_merkle_root));
+    if let Some(ref p) = out_manifest {
+        println!("  wrote_manifest     = {}", p.display());
+    }
+    if let Some(ref p) = out_igsb {
+        println!("  wrote_igsb         = {}", p.display());
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_fixed_point() {
@@ -315,6 +498,7 @@ fn run_asm_verify_cmd(args: &[String]) -> ExitCode {
                 short_hash(&report.asm_binary_blake3)
             );
             println!("  asm_info       = {}", report.asm_info_line);
+            println!("  blake3_test    = {}", report.blake3_selftest_line);
             println!("  simd_selftest  = {}", report.simd_selftest_line);
             println!(
                 "  A9.3 parity    = Nat({}) (depths 1, {}, {})",
@@ -1037,8 +1221,10 @@ fn classify(e: &VerifyError) -> &'static str {
         // failed) paths.
         VerifyError::MissingParent { .. } => "missing parent",
         VerifyError::OrphanForm { .. } => "orphan form",
+        VerifyError::GenesisWithParents { .. } => "genesis with parents",
         VerifyError::InvalidProofStatus => "invalid proof state",
         VerifyError::UndeclaredCapability { .. } => "undeclared capability",
+        VerifyError::CapabilityEscalation { .. } => "capability escalation",
         VerifyError::UnresolvedObligations { .. } => "unresolved obligations",
     }
 }
@@ -1059,6 +1245,11 @@ fn print_structured(e: &VerifyError) {
             println!("  rule     = {}", rule);
             println!("  hint     = use rule == \"genesis\" with parents == []");
         }
+        VerifyError::GenesisWithParents { parents } => {
+            println!("  kind     = genesis_with_parents");
+            println!("  parents  = {:?}", parents);
+            println!("  hint     = genesis forms must have parents == []");
+        }
         VerifyError::InvalidProofStatus => {
             println!("  kind     = invalid_proof_status");
             println!("  hint     = the proof checker refused this form; do not run");
@@ -1074,6 +1265,15 @@ fn print_structured(e: &VerifyError) {
             println!("  op_name  = {}", op_name);
             println!("  required = {}", required);
             println!("  declared = {:?}", declared);
+        }
+        VerifyError::CapabilityEscalation {
+            capability,
+            parent_capabilities,
+        } => {
+            println!("  kind       = capability_escalation");
+            println!("  capability = {}", capability);
+            println!("  parents    = {:?}", parent_capabilities);
+            println!("  hint       = A2/I2 forbids derived forms from minting new capabilities");
         }
         VerifyError::UnresolvedObligations { obligations } => {
             println!("  kind     = unresolved_obligations");
