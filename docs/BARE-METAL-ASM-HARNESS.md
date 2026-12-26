@@ -80,7 +80,7 @@ architecture:
 
 ### 4.1 Pure x86-64 Assembly Stage-0 Harness (`ignis0-asm/`)
 
-Declares substrate version `ignis0/asm-x86_64/0.1.0` per
+Declares substrate version `ignis0/asm-x86_64/0.2.0` per
 `kernel/IGNITION-BOOTSTRAP.md § Naming and versioning`. Built with GNU `as` +
 `ld` only (zero C, zero Rust, zero libc):
 
@@ -89,13 +89,14 @@ ignis0-asm/
 ├── core/
 │   ├── constants.inc    ISF1/IGRD/IGSB/ASMB wire tags, trap codes, VM limits
 │   ├── cpuid.S          Runtime CPUID check (LM, SSE2, AVX2, FMA, F16C)
-│   ├── il_vm.S          Pure x86-64 ISF1 wire decoder + multi-frame IL VM
+│   ├── blake3.S         Pure x86-64 BLAKE3-256 cryptographic hash + Merkle tree
+│   ├── il_vm.S          Pure x86-64 ISF1 wire decoder (BLAKE3-verified) + IL VM
 │   ├── fixed_point.S    Golden ISF1 Forms (F, micro-S07, micro-S07²) + A9.3 runner
 │   ├── simd_q8.S        AVX2 / scalar INT8 Q8_0 quantized dot-product kernel
 │   ├── initrd.S         Zero-copy IGRD/IGSB/ASMB Multiboot initrd parser + GEMV
-│   └── fmt.S            Zero-libc integer/hex formatting
+│   └── fmt.S            Zero-libc integer/decimal formatting & overflow-safe parsing
 ├── linux/
-│   └── main.S           Static zero-dep Linux x86-64 ELF (raw syscalls)
+│   └── main.S           Static zero-dep Linux x86-64 ELF (raw syscalls + 64 MiB mmap)
 └── baremetal/
     ├── boot.S           Multiboot 1 -> 4-level 2 MiB huge pages -> Long Mode -> AVX2
     ├── drivers.S        COM1 (0x3F8) + 80x25 VGA scrolling/cursor + PS/2 Set-1 keyboard + reboot/ACPI halt

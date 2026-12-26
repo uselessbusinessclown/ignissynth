@@ -407,62 +407,64 @@ the habitat self-hosts. It has its own version line.
 | v0.3.2-bm-appliance | Zero-OS Multiboot 1 ignition appliance: `ignis0-asm/core/initrd.S` + `baremetal/kernel.S` parse `IGRD` v1 Multiboot initrds (or standalone `IGSB`/`ASMB` modules) directly in physical RAM, execute sealed `ISF1` seed wire bundles in-place, run live AVX2 Q8_0 GEMV argmax over `.asmbin` weights, and expose COM1 REPL (`fp`/`seed`/`weights`/`ignite`/`simd`/`halt`); paired with Rust `ignis0/src/appliance.rs` (`ignis0 pack-appliance`) and verified live in QEMU with zero host OS. | ✓ done (`d45e95b`) |
 | v0.3.3-s05-bench    | Stage-0 `S-05` `I6`-conserving `AttentionPool` backing IL `Opcode::Split` (`exec.rs`), `verify_strict` hard-rejecting `Verified` forms with unresolved `open_obligations` (`verify.rs`), budget-bounded `RsiIgnitionHarness` + `EOverBudget` trap (`rsi_harness.rs`), and controlled held-out allocator benchmark + independent `I6`/`I7` conservation checker (`attention_experiment.rs`, `ignis0 bench-allocator [--policy-json <file>]`). | ✓ done (`4502508`) |
 | v0.3.4-appliance-iso | Ready-to-boot hybrid BIOS + UEFI ISO (`ignissynth-ignition-appliance.iso`, 12.3 MB, published at GitHub Release `v0.3.0-appliance-iso`), upgraded bare-metal PS/2 Set-1 keyboard + 80×25 VGA scrolling + hardware cursor + `help`/`clear`/`reboot` REPL (`drivers.S`, `kernel.S`), reproducible ISO builder (`tools/build-iso.sh`, `make -C ignis0-asm iso-test`), and CI release workflow (`.github/workflows/release-iso.yml`) with live QEMU `-cdrom` boot verification. | ✓ done (`f057486`) |
+| v0.4.0-seed-sealer   | Full-repository hardening & s-expression seed sealer (`ignis0` `0.4.0` + `ignis0-asm` `0.2.0`): pure x86-64 assembly BLAKE3-256 (`core/blake3.S`) verifying every `ISF1` Form's trailing hash in `vm_register_wire`; s-expression `.form` compiler & deterministic seed sealer (`sealer.rs`, `ignis0 seal-seed`) compiling & round-trip verifying all 39 kernel `.form` files (287 Forms, 7,625 opcodes, 49 manifest immediates) to `ISF1`; `TrieStore` HAMT multi-depth collapse fix (`store.rs`), canonical `register_wire` hash indexing (`registry.rs`), OOM-safe bounded wire decoder (`wire.rs`), Axiom A2/I2 parent capability monotonicity & genesis-with-parents rejection (`verify.rs`), leak-free RSI trap budget dissolution (`rsi_harness.rs`), real-hardware COM1 UART probe + PS/2 `0xE0` + `SYS_MMAP` 64 MiB stdin (`ignis0-asm`), and cleanup of all 14 non-IL opcodes + 10 unbalanced `.proof` files across `kernel/forms/`. | ✓ done |
 
 With `v0.2.5-ignis0-store`, `v0.3.1-asm-harness`, `v0.3.2-bm-appliance`,
-`v0.3.3-s05-bench`, and `v0.3.4-appliance-iso` all landed, IgnisSynth now has
-**two independent, cross-verified stage-0 substrates** (`ignis0/rust` and
-`ignis0/asm-x86_64`), a **controlled held-out `S-05` allocator benchmark with
-an independent `I6`/`I7` conservation checker**, and a **ready-to-boot 12.3 MB
-hybrid BIOS + UEFI zero-OS bare-metal ignition appliance ISO** published on
-GitHub Releases (`v0.3.0-appliance-iso`).
+`v0.3.3-s05-bench`, `v0.3.4-appliance-iso`, and `v0.4.0-seed-sealer` all landed,
+IgnisSynth now has **two independent, cryptographically cross-verified stage-0
+substrates** (`ignis0/rust/0.4.0` and `ignis0/asm-x86_64/0.2.0` with pure-assembly
+BLAKE3-256), a **deterministic s-expression `.form` compiler & seed sealer**
+covering all 287 kernel Forms across all 39 `.form` files, a **controlled held-out
+`S-05` allocator benchmark with an independent `I6`/`I7` conservation checker**,
+and a **ready-to-boot hybrid BIOS + UEFI zero-OS bare-metal ignition appliance
+ISO** published on GitHub Releases (`v0.4.0-seed-sealer`).
 
 ### Bare-metal assembler ignition pivot & project re-evaluation
 
 Re-evaluating the entire repository after the `ignis0-asm` pivot, controlled
-`S-05` allocator benchmark, and `v0.3.0-appliance-iso` release clarifies what
-is already complete versus what actually blocks `v1.0.0-ignition`:
+`S-05` allocator benchmark, `v0.3.0-appliance-iso`, and `v0.4.0-seed-sealer`
+clarifies what is already complete versus what actually blocks `v1.0.0-ignition`:
 
 | Area | Current State | Honest Assessment |
 |---|---|---|
-| **Constitution & Primary Seed (`S-01..S-11`)** | 10 axioms (`A0..A9`), 12 invariants (`I1..I12`), 11/11 breakdowns, 11/11 `.form` encodings, 11/11 `.proof` files (70 obligations), 104-entry `lemma-library.md`, full type schemas (`SCHEMA`, `Records`, `Trie`, `Treap`, `Forest`) | Complete at specification level. |
-| **Helper Forms (`v0.2.0-helpers`)** | 28 `.form` files, **231/231 helper slots encoded** (`STUBS.md` `| pending` now contains only 4 non-exempt helper `.proof` artifacts, zero unencoded slots) | Helper encoding is functionally done; only 4 helper `.proof` artifacts remain. |
-| **Stage-0 Substrates & Bootable ISO (`ignis0` + `ignis0-asm`)** | 35/35 IL opcodes (incl. live `S-05` `AttentionPool` on `Opcode::Split`), persistent HAMT `TrieStore`, `FormEnvelope` + `verify_strict` gate, zero-HTTP `Synthesis/infer-asm/v1`, budget-bounded `RsiIgnitionHarness`, `bench-allocator` held-out benchmark + independent `I6`/`I7` checker, `IGRD` appliance packager, 18 KB zero-OS Multiboot 1 kernel with PS/2 keyboard + VGA scrolling, 12.3 MB hybrid BIOS+UEFI bootable ISO (`v0.3.0-appliance-iso`), 155 Rust tests + 6 CI jobs + ISO release workflow | Ready and bootable today as a zero-OS ignition appliance (QEMU, VirtualBox, VMware, UTM, USB). |
-| **Critical Path to `v1.0.0-ignition`** | 1. S-expression `.form` compiler/sealer (`v0.5.0-build`) to compile `S-01..S-11` + 28 helpers into canonical `ISF1` wire bytes and pack them into `IGSB` inside the bootable ISO's `IGRD` initrd.<br>2. Stage-4 simulation harness (`v0.3.0-simulation`) + 4 remaining non-exempt helper `.proof` files.<br>3. Full bare-metal multi-layer Q8_0 transformer forward pass + APIC SMP inside `ignis0-asm` (or companion `llm.asm` weights baked via `build-iso.sh --weights`).<br>4. K-of-N Ed25519 human inspection ceremony (`v0.4.0-inspection`). | The **s-expression sealer (`v0.5.0-build`)** is now the single highest-leverage milestone: once `S-01..S-11` compile to `ISF1` bytes, the real seed can boot directly inside the published zero-OS appliance ISO. |
+| **Constitution & Primary Seed (`S-01..S-11`)** | 10 axioms (`A0..A9`), 12 invariants (`I1..I12`), 11/11 breakdowns, 11/11 `.form` encodings (100% pure 35-opcode IL), 11/11 balanced `.proof` files (70 obligations), 104-entry `lemma-library.md`, full type schemas (`SCHEMA`, `Records`, `Trie`, `Treap`, `Forest`) | Complete and syntactically/structurally verified end-to-end. |
+| **Helper Forms (`v0.2.0-helpers`)** | 28 `.form` files, **231/231 helper slots encoded** (`STUBS.md` `| pending` contains only 4 non-exempt helper `.proof` artifacts, zero unencoded slots; all 287 primary + helper Forms compile cleanly to `ISF1`) | Helper encoding is complete and compiles cleanly; only 4 helper `.proof` artifacts remain. |
+| **Stage-0 Substrates, Seed Sealer & Bootable ISO (`ignis0` 0.4.0 + `ignis0-asm` 0.2.0)** | 35/35 IL opcodes (incl. live `S-05` `AttentionPool` on `Opcode::Split`), persistent HAMT `TrieStore` with canonical deep-collapse, OOM-safe bounded wire codec, s-expression `.form` compiler & seed sealer (`ignis0 seal-seed` sealing all 287 Forms), `FormEnvelope` + `verify_strict` (with A2/I2 parent capability monotonicity), zero-HTTP `Synthesis/infer-asm/v1`, budget-bounded `RsiIgnitionHarness`, `bench-allocator`, `IGRD` packager, 18 KB zero-libc Linux ELF + 23 KB zero-OS Multiboot 1 kernel with pure-assembly BLAKE3-256 wire hash verification, COM1 presence probe + PS/2 `0xE0` + VGA scrolling, hybrid BIOS+UEFI bootable ISO, 171 Rust tests + 6 CI jobs + ISO release workflow | Ready, cryptographically hardened, and bootable today as a zero-OS ignition appliance (QEMU, VirtualBox, VMware, UTM, USB). |
+| **Critical Path to `v1.0.0-ignition`** | 1. Execute the full 287-Form sealed `IGSB` seed through Steps 3–10 of `kernel/IGNITION-BOOTSTRAP.md` (slot-table loader + `S-08` proof-walker bootstrap).<br>2. Stage-4 simulation harness (`v0.3.0-simulation`) + 4 remaining non-exempt helper `.proof` files.<br>3. Full bare-metal multi-layer Q8_0 transformer forward pass + APIC SMP inside `ignis0-asm` (or companion `llm.asm` weights baked via `build-iso.sh --weights`).<br>4. K-of-N Ed25519 human inspection ceremony (`v0.4.0-inspection`). | With all 287 kernel Forms now compiling deterministically to `ISF1` wire bytes via `ignis0 seal-seed`, the next milestone is wiring the ten-step slot loader & `S-08` proof walker to boot the full sealed seed live. |
 
-**Audit observations from the Rust & x86-64 substrate review** (commits
-`cdeeb2e`..`f057486`):
+**Audit observations from the Rust, x86-64 & kernel review (`v0.4.0-seed-sealer`)**:
 
 - **35/35 opcode variants enumerated** in `ignis0/src/opcode.rs`
-  (34 at the v0.1.0 freeze, plus post-freeze `CALLI`). The IL.md
-  prose/table mismatch is fixed: both prose and tables now say
-  "Thirty-five exactly" and CI enforces the string.
-- **`Opcode::Invoke` gained an `n: u32` immediate** as part of
-  v0.3.0-compute's capability dispatch. The wire codec
-  (v0.2.2-ignis0-wire) encodes/decodes INVOKE with a ULEB128 argument count.
-- **Live `S-05` `AttentionPool` & `Opcode::Split`**: attaching an
-  `AttentionPool` via `Interpreter::with_attention` backs `Opcode::Split`
-  with exact `I6` budget conservation (`spent + root_remaining + children == initial`),
-  while keeping the unattached bootstrap `EOverBudget` fallback intact.
-- **`verify_strict` & independent `I6`/`I7` checking**: `verify_strict`
-  hard-rejects `Verified` envelopes carrying unresolved `open_obligations`;
-  `IndependentConservationChecker` (`ignis0 bench-allocator`) validates
-  allocator proposals across 200 randomized fuzz trials + byte-exact `I7`
-  replay without trusting self-certified labels (showing honestly that naive
-  EDF suffers overload domino degradation `3/60` vs FIFO `4/60`, whereas
-  `S-05` infeasible-slack dissolution raises held-out on-time completions
-  to `19/60` with `0` `I6` violations).
-- **CALL/RET/CALLI implemented** in both Rust `ignis0` (`FormRegistry` +
-  `Frame` stack) and pure x86-64 `ignis0-asm` (`core/il_vm.S` static BSS
-  tables), cross-verified over live `ISF1` wire chains by `ignis0 asm-verify`.
-- **Capability dispatch** supports `Compute/gpu/v1` (wgpu),
-  `Synthesis/infer/v1` (HTTP), and zero-HTTP `Synthesis/infer-asm/v1`
-  (`llm.asm` CLI, raw subprocess, COM1 bare-metal serial, and deterministic
-  mock) with `I7` zero-temperature enforcement and BLAKE3 `HarnessAttestation`.
-- **Compile + CI + ISO release verified**: six CI jobs green on `main`
-  (`ignis0`, `reproducibility-check`, `ignis0-asm`, `proof-check`,
-  `helpers-check`, `status-dashboard`) plus `.github/workflows/release-iso.yml`
-  (builds and QEMU-boots `ignissynth-ignition-appliance.iso`); 155 Rust
-  tests pass; `v0.3.0-appliance-iso` published on GitHub Releases.
+  (34 at the v0.1.0 freeze, plus post-freeze `CALLI`). All 14 legacy non-IL
+  opcodes (`SWAP`, `PAIR_FIRST`, `PAIR_SECOND`, `PAIRPROJ`) in `kernel/forms/`
+  were eliminated so every one of the 287 Forms uses strictly the 35 IL opcodes.
+- **S-expression seed sealer (`ignis0/src/sealer.rs`)**: `ignis0 seal-seed`
+  parses all 39 `.form` files, expands `CURRENT_TIP`, lowers `CALL h=$ /n=N`
+  to `CALLI`, resolves symbolic jumps and all 49 manifest immediates in two-phase
+  topological order (`IGNITED_FORM_HASH`, `PROOF_CHECKER_HASH`, breakdowns,
+  `lemma-library.md`), and round-trip verifies all 287 `ISF1` blobs.
+- **Pure x86-64 assembly BLAKE3-256 (`ignis0-asm/core/blake3.S`)**:
+  `vm_register_wire` now cryptographically verifies every `ISF1` Form's trailing
+  32-byte BLAKE3 hash and complete opcode stream in both the static Linux ELF
+  and ring-0 bare-metal kernel, closing the prior unverified-initrd gap.
+- **`TrieStore` HAMT & `FormRegistry` correctness**: fixed multi-depth HAMT
+  collapse in `TrieStore::unpin_node` (preserving S-03 substitutive digest) and
+  aligned `FormRegistry::register_wire` with the canonical trailing `form_hash`.
+- **`verify_strict` A2/I2 monotonicity & bounded wire decoder**: `verify_strict`
+  now enforces parent capability monotonicity (forbidding derived Forms from
+  minting capabilities not held by a parent) alongside zero open obligations;
+  `verify` rejects `rule == "genesis"` with non-empty `parents`; `wire.rs`
+  replaced error-collapsing combinators with an OOM-safe bounded cursor returning
+  exact `WireError` variants and canonical LEB128 validation.
+- **Bare-metal hardware hardening**: `drivers.S` probes COM1 via the 16550
+  scratch register so UART-less PCs never hang or starve PS/2 input, handles
+  PS/2 `0xE0` extended scancodes and independent LShift/RShift tracking, and
+  `linux/main.S` reserves a 64 MiB `SYS_MMAP` buffer with truncation detection.
+- **Compile + CI + ISO release verified**: six CI jobs green (`ignis0`,
+  `reproducibility-check`, `ignis0-asm`, `proof-check`, `helpers-check`,
+  `status-dashboard`) plus `.github/workflows/release-iso.yml` (builds and
+  QEMU-boots `ignissynth-ignition-appliance.iso`); 171 Rust tests + 8 A9.4
+  cross-substrate wire differential checks pass.
 
 ### v0.3.0-simulation: run Stage 4 against the encoded seed
 

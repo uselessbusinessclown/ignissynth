@@ -313,18 +313,21 @@ posts when something it cannot handle occurs.
 Two stage-0 implementations currently live in this repository during the
 scaffold phase and are continuously cross-verified under **Axiom A9.4**:
 
-1. **`ignis0/rust/0.3.0-compute`** (`ignis0/`) — implements all 35 IL
-   opcodes, persistent HAMT `TrieStore` (`S-03`), byte-exact `ISF1` wire
-   codec, all three A9.3 fixed-point levels, `FormEnvelope` derivation
-   gating, zero-HTTP `Synthesis/infer-asm/v1` assembler harness dispatch,
-   proof-gated RSI ignition loop, and `IGRD` v1 Multiboot initrd packager.
-2. **`ignis0/asm-x86_64/0.1.0`** (`ignis0-asm/`) — 100% pure x86-64 GNU
-   assembly (zero C, zero Rust, zero `libc`) shipping both a 14 KB static
-   Linux ELF and an 18 KB bootable **zero-OS Multiboot 1 bare-metal
+1. **`ignis0/rust/0.4.0`** (`ignis0/`) — implements all 35 IL
+   opcodes, persistent HAMT `TrieStore` (`S-03`) with canonical deep-collapse,
+   OOM-safe bounded `ISF1` wire codec, deterministic s-expression `.form`
+   compiler & seed sealer (`ignis0 seal-seed` compiling all 287 kernel Forms),
+   all three A9.3 fixed-point levels, `FormEnvelope` derivation gating with
+   A2/I2 parent capability monotonicity (`verify_strict`), zero-HTTP
+   `Synthesis/infer-asm/v1` assembler harness dispatch, proof-gated RSI
+   ignition loop, and `IGRD` v1 Multiboot initrd packager.
+2. **`ignis0/asm-x86_64/0.2.0`** (`ignis0-asm/`) — 100% pure x86-64 GNU
+   assembly (zero C, zero Rust, zero `libc`) shipping both an 18 KB static
+   Linux ELF and a 23 KB bootable **zero-OS Multiboot 1 bare-metal
    ignition appliance** (64-bit Long Mode, 2 MiB huge pages, AVX2/FMA/F16C,
-   `ISF1` wire IL VM, A9.3 3-level fixed-point check, `IGRD`/`IGSB`/`ASMB`
-   Multiboot initrd parser, and live AVX2 `Q8_0` GEMV argmax). See
-   `docs/BARE-METAL-ASM-HARNESS.md`.
+   pure-assembly BLAKE3-256 `ISF1` wire hash verification, A9.3 3-level
+   fixed-point check, `IGRD`/`IGSB`/`ASMB` Multiboot initrd parser, and live
+   AVX2 `Q8_0` GEMV argmax). See `docs/BARE-METAL-ASM-HARNESS.md`.
 
 The IgnisSynth project has no preference for one host language over
 another; any stage-0 implementation that honors `I7` determinism,

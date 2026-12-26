@@ -90,6 +90,21 @@ jobs:
             exit 1
           fi
 
+      - name: Seed sealer (compile & round-trip verify all 287 kernel Forms to ISF1)
+        working-directory: ignis0
+        run: |
+          set -e
+          output=$(cargo run --locked --quiet -- seal-seed --kernel ../kernel)
+          echo "$output"
+          if ! echo "$output" | grep -q "seal-seed: PASS"; then
+            echo "seal-seed: expected PASS verdict" >&2
+            exit 1
+          fi
+          if ! echo "$output" | grep -q "forms_sealed       = 287"; then
+            echo "seal-seed: expected all 287 kernel Forms sealed" >&2
+            exit 1
+          fi
+
   # ── Reproducibility smoke test ───────────────────────────────────────
   reproducibility-check:
     name: ignis0 reproducibility (release build)
@@ -228,6 +243,49 @@ jobs:
             exit 1
           fi
           echo "Proof artifact lint: all files pass."
+
+      - name: Verify s-expression parenthesis balance across all .proof and .form files
+        run: |
+          python3 - <<'PY'
+          import glob, sys
+          bad = 0
+          for pat in ("kernel/forms/S-*.proof", "kernel/forms/**/*.form"):
+              for path in sorted(glob.glob(pat, recursive=True)):
+                  depth = 0
+                  in_str = False
+                  esc = False
+                  in_cmt = False
+                  min_d = 0
+                  for ch in open(path, encoding="utf-8").read():
+                      if in_cmt:
+                          if ch == "\n":
+                              in_cmt = False
+                          continue
+                      if in_str:
+                          if esc:
+                              esc = False
+                          elif ch == "\\":
+                              esc = True
+                          elif ch == '"':
+                              in_str = False
+                          continue
+                      if ch == ";":
+                          in_cmt = True
+                      elif ch == '"':
+                          in_str = True
+                      elif ch == "(":
+                          depth += 1
+                      elif ch == ")":
+                          depth -= 1
+                          if depth < min_d:
+                              min_d = depth
+                  if depth != 0 or min_d < 0 or in_str:
+                      print(f"ERROR: unbalanced s-expression in {path} (depth={depth}, min={min_d}, in_str={in_str})", file=sys.stderr)
+                      bad += 1
+          if bad:
+              sys.exit(1)
+          print("S-expression parenthesis balance verified across all .proof and .form files ✓")
+          PY
 
       - name: Verify IL.md opcode count is 35
         run: |
