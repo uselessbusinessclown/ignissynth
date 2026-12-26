@@ -317,7 +317,9 @@
     READSLOT
     CALL    h=$ /n=2
     STORE   2
-    ;; prepend the current byte to the result bytes
+    ;; prepend the current byte to the result bytes, keeping fst = cursor'
+    LOAD    2
+    FST
     LOAD    1
     PUSH    "Parser/cursor_byte"
     SEAL    Hash
@@ -329,9 +331,6 @@
     SEAL    Hash
     READSLOT
     CALL    h=$ /n=2
-    LOAD    2
-    FST
-    SWAP
     MAKEPAIR
     RET
   )

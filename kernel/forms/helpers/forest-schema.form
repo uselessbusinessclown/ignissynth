@@ -408,12 +408,10 @@
 
     ;; Extract found flag and record hash from the pair.
     LOAD    2
-    PUSH    0                             ; fst = Bool
-    PAIRPROJ
+    FST                                   ; fst = Bool
     STORE   3                             ; locals[3] := found (Bool)
     LOAD    2
-    PUSH    1                             ; snd = Hash
-    PAIRPROJ
+    SND                                   ; snd = Hash
     STORE   4                             ; locals[4] := record hash
 
     ;; If not found, return (root, empty Vec).

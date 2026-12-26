@@ -76,7 +76,7 @@
             (PredicateTrue
               (Project entry (Lit "policy_cap_id"))
               (Project entry (Lit "intent"))
-              (Project entry (Lit "fulfiller_hash")))))))
+              (Project entry (Lit "fulfiller_hash"))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -111,7 +111,7 @@
                 ; cap's predicate. The chosen fulfiller (top
                 ; of the ranked vec) is necessarily one that
                 ; passed.
-                (Refl)))))))
+                (Refl))))))
 
 
     ; ============================================================
@@ -143,7 +143,7 @@
             (Project entry (Lit "fulfiller_hash"))
             (ParentChainIntersection
               (Project entry (Lit "intent"))
-              (StateAtAppend entry))))))
+              (StateAtAppend entry)))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -193,7 +193,7 @@
     (obligation 3 "no-ambient-fulfillers"
       (Forall {op : ExportedOperation}
         (Implies (Member op (ExportsOf S-06))
-          (FulfillersAreFunctionOfArguments (ReturnTypeOf op)))))
+          (FulfillersAreFunctionOfArguments (ReturnTypeOf op))))
 
       :tree
         (ForallI :var (op : ExportedOperation)
@@ -218,7 +218,7 @@
                 ; capabilities the caller already passed in.
                 ; There is no S-06/list_fulfillers Form
                 ; anywhere in the file.
-                (Refl)))))
+                (Refl))))))
 
 
     ; ============================================================
@@ -243,7 +243,7 @@
           (And (Eq (IntentsOf S) (IntentsOf S'))
                (And (Eq (CapStateOf S) (CapStateOf S'))
                     (Eq (FulfillerSubstancesOf S) (FulfillerSubstancesOf S'))))
-          (Eq (CallMatch S) (CallMatch S')))))
+          (Eq (CallMatch S) (CallMatch S'))))
 
       :tree
         (ForallI :var (S : HabitatState)
@@ -295,7 +295,7 @@
                (InWeave entry))
           (Eq
             (Project entry (Lit "acceptance_form_hash"))
-            (Project (Project entry (Lit "intent")) (Lit "acceptance_form"))))))
+            (Project (Project entry (Lit "intent")) (Lit "acceptance_form")))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -343,7 +343,7 @@
               (Project (Project entry (Lit "intent")) (Lit "budget"))
               (Project (LookupAttention (Project entry (Lit "parent_attention_id"))
                                         (StateAtAppend entry))
-                       (Lit "budget_remaining")))))))
+                       (Lit "budget_remaining"))))))
 
       :tree
         (ForallI :var (entry : Entry)
@@ -366,7 +366,7 @@
                 ; sub-attention budget ≤ parent's at split
                 ; time", which combined with the equality
                 ; above gives the min.
-                ))))
+                )))))
 
   )
 

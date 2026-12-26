@@ -224,7 +224,7 @@ Form {
 ```
 
 `type_tag` is part of the hash (per A1.2 — type is intrinsic).
-`Opcode` is itself a small sealed value of one of the 34 shapes
+`Opcode` is itself a small sealed value of one of the 35 shapes
 above. `declared_caps` and `declared_traps` are part of the Form's
 proof obligation: a Form whose execution invokes a cap not in
 `declared_caps`, or produces a trap not in `declared_traps`,
@@ -351,9 +351,9 @@ asked to emit a `TRAP NotImplemented` or a Form whose
 format in correspondence with IL.md (which lists 11 kinds).
 
 **LEB128 conventions**. ULEB128 is standard DWARF/WebAssembly
-unsigned LEB128 with a 10-byte maximum for `u128`. ZigZag
-mapping is `encode(n) = (n << 1) ^ (n >> 31)` for `i32`;
-decode is the inverse. Any LEB128 sequence whose continuation
+unsigned LEB128 with a 5-byte maximum for `u32` and a 19-byte
+maximum for `u128`. ZigZag mapping is `encode(n) = (n << 1) ^ (n >> 31)`
+for `i32`; decode is the inverse. Any LEB128 sequence whose continuation
 bits extend past the maximum width for its target type is
 `WireError::LebOverflow`.
 

@@ -89,7 +89,7 @@
                         ; (S-03/ROOT_RO); it cannot mutate state
                         ; under any IL semantics. Same shape of
                         ; argument as S-08's purity discharge.
-                        (Refl)))))))))))
+                        (Refl))))))))))
 
 
     ; ============================================================
@@ -117,7 +117,7 @@
                         (And (Member (Var h) (CellsOf S))
                              (Member (Var h) (CellsOf S')))))
               (Eq (BytesOf (CellAt S h))
-                  (BytesOf (CellAt S' h))))))))
+                  (BytesOf (CellAt S' h)))))))
 
       :tree
         (ForallI :var (h : Hash)
@@ -138,7 +138,7 @@
                       ; The canonicaliser is the inverse of the
                       ; seal's bytes-from-cell projection, up to
                       ; canonical equivalence. Reading.
-                      (Refl))))))))
+                      (Refl)))))))))
 
 
     ; ============================================================
@@ -218,7 +218,7 @@
                               ; trie/remove. After this point the
                               ; CountUnpinOpsSinceReclaim resets,
                               ; matching the equation.
-                              (Refl))))))))))))))
+                              (Refl)))))))))))))
 
 
     ; ============================================================
@@ -271,7 +271,7 @@
                     ; on false is TRAP EASSERT, which we surface
                     ; here as EUNHELD by convention (the read
                     ; was for a cell the caller could not reach).
-                    (Refl)))))))))
+                    (Refl))))))))
 
 
     ; ============================================================
@@ -316,7 +316,7 @@
                   (Cong :n 1
                     (LemmaApp :lemma "trie/same-root-bisimilar"
                       :args ((Var S) (Var S'))
-                      (Hyp))))))))
+                      (Hyp)))))))))
 
 
     ; ============================================================

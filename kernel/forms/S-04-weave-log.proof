@@ -138,7 +138,7 @@
                                 ; (the entry.prev = current_tip check)
                                 ; traps ESTALE if this property fails,
                                 ; so the lemma reads off the trap path.
-                                (Refl)))))))))))))))
+                                (Refl))))))))))))))
 
 
     ; ============================================================
@@ -211,7 +211,7 @@
                           ; abstract state is unchanged.
                           (Refl))
                         (LemmaApp :lemma "IL/TRAP-is-trap"
-                          :args ((Lit "ESTALE")))))))))))))
+                          :args ((Lit "ESTALE"))))))))))))
 
 
     ; ============================================================
@@ -267,7 +267,7 @@
                     ; (append, why). Neither has a "remove" or
                     ; "rewrite" return type. The lemma's discharge
                     ; is the same shape as S-03 obligation 6.
-                    (Refl)))))))))
+                    (Refl))))))))
 
 
     ; ============================================================
@@ -321,7 +321,7 @@
                   ; TransitiveProducerSet.
                   (IndNat :var (n : Nat)
                     (LemmaApp :lemma "S-04/why-fixpoint-at-n"
-                      :args ((Var n) (Var s) (Var state)))))))))))
+                      :args ((Var n) (Var s) (Var state))))))))))
 
 
     ; ============================================================
@@ -356,7 +356,7 @@
               ; Neither contains an unbounded Set<Hash> not
               ; derivable from the call's arguments.
               (S03 :obligation 6
-                :args ((Lit S-04))))))
+                :args ((Lit S-04)))))))
 
 
     ; ============================================================
@@ -430,7 +430,7 @@
                   ; :rationale_present, otherwise +trap_ungrounded.
                   (LemmaApp :lemma "S-04/append-traps-ungrounded-on-empty-rationale"
                     :args ((Var entry))
-                    (Refl)))))))))
+                    (Refl))))))))
 
   )
 
