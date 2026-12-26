@@ -490,6 +490,8 @@ pub struct CrossSubstrateReport {
     pub asm_binary: String,
     pub asm_binary_blake3: String,
     pub asm_info_line: String,
+    #[serde(default)]
+    pub blake3_selftest_line: String,
     pub simd_selftest_line: String,
     pub a9_3_direct_nat: u128,
     pub a9_3_indirect_1_depth: usize,
@@ -553,12 +555,13 @@ impl CrossSubstrateVerifier {
 
     /// Run the complete A9.4 cross-substrate verification suite:
     ///
-    /// 1. `--info` and `--simd-selftest` on `ignis0-asm`
+    /// 1. `--info`, `--blake3-selftest`, and `--simd-selftest` on `ignis0-asm`
     /// 2. `--fixed-point` standalone check on `ignis0-asm`
     /// 3. Rust `FixedPointCheck` vs live Rust-encoded `ISF1` chains piped into
     ///    `ignis0-asm --exec-chain 42` for direct, indirect_1, indirect_2
     /// 4. Differential wire tests (looping countdown via `JMPZ`/`SUB`,
-    ///    `CALLI` indirect call, and `EUnderflow` trap parity)
+    ///    `CALLI` indirect call, `SELFHASH`/`EQ`/`ASSERT`, `EUnderflow` trap
+    ///    parity, and cryptographic tampered-wire BLAKE3 rejection)
     pub fn verify_all(&self) -> Result<CrossSubstrateReport, AsmHarnessError> {
         if !self.asm_binary.exists() {
             return Err(AsmHarnessError::BinaryNotFound(self.asm_binary.clone()));
@@ -576,7 +579,20 @@ impl CrossSubstrateVerifier {
         }
         let asm_info_line = String::from_utf8_lossy(&info_out.stdout).trim().to_string();
 
-        // 2. --simd-selftest
+        // 2a. --blake3-selftest
+        let b3_out = Command::new(&self.asm_binary)
+            .arg("--blake3-selftest")
+            .output()
+            .map_err(|e| AsmHarnessError::ExecFailed(e.to_string()))?;
+        let blake3_selftest_line = String::from_utf8_lossy(&b3_out.stdout).trim().to_string();
+        if !b3_out.status.success() || !blake3_selftest_line.contains("PASS") {
+            return Err(AsmHarnessError::UnexpectedOutput(format!(
+                "--blake3-selftest failed: {}",
+                blake3_selftest_line
+            )));
+        }
+
+        // 2b. --simd-selftest
         let simd_out = Command::new(&self.asm_binary)
             .arg("--simd-selftest")
             .output()
@@ -768,15 +784,50 @@ impl CrossSubstrateVerifier {
         };
         self.assert_differential_trap("sub_underflow_trap", &[underflow_form], 0, 2)?;
 
+        // 9. Differential test D: SELFHASH + EQ + ASSERT parity
+        let selfhash_form = WireForm {
+            type_tag: "Form/v1".into(),
+            arity: 1,
+            locals_n: 1,
+            declared_caps: vec![],
+            declared_traps: vec![TrapKind::EAssert],
+            code: vec![
+                Opcode::Store(0),
+                Opcode::SelfHash,
+                Opcode::SelfHash,
+                Opcode::Eq,
+                Opcode::Assert,
+                Opcode::Load(0),
+                Opcode::Push(Value::Nat(7)),
+                Opcode::Add,
+                Opcode::Ret,
+            ],
+        };
+        self.assert_differential_match("selfhash_eq_assert", &[selfhash_form], 35)?;
+
+        // 10. Differential test E: tampered ISF1 BLAKE3 trailing hash must be rejected
+        let mut tampered_f = f_bytes.clone();
+        let last_idx = tampered_f.len() - 1;
+        tampered_f[last_idx] ^= 0x01;
+        let (tamper_ok, tamper_out) = self.run_asm_chain(&[tampered_f], 42)?;
+        if tamper_ok || !tamper_out.contains("invalid_isf1_wire") {
+            return Err(AsmHarnessError::SubstrateDivergence {
+                case: "tampered_blake3_wire_rejected".into(),
+                rust_out: "Err(WireError::BadFormHash)".into(),
+                asm_out: format!("ok={} out={:?}", tamper_ok, tamper_out),
+            });
+        }
+
         Ok(CrossSubstrateReport {
             asm_binary: self.asm_binary.display().to_string(),
             asm_binary_blake3,
             asm_info_line,
+            blake3_selftest_line,
             simd_selftest_line,
             a9_3_direct_nat: rust_direct,
             a9_3_indirect_1_depth: rust_d1,
             a9_3_indirect_2_depth: rust_d2,
-            differential_cases_passed: 6,
+            differential_cases_passed: 8,
         })
     }
 
@@ -791,16 +842,9 @@ impl CrossSubstrateVerifier {
         let mut entry_hash = Hash::BOTTOM;
         for (idx, wf) in forms.iter().enumerate() {
             let bytes = encode_form(wf).expect("wire form encodes");
-            let self_hash = Hash::of(&bytes[..bytes.len() - 32]);
-            reg.register(
-                self_hash,
-                crate::registry::LoadedForm {
-                    code: wf.code.clone(),
-                    locals_n: wf.locals_n as usize,
-                    name: format!("{}_{}", case, idx),
-                },
-            );
-            entry_hash = self_hash;
+            entry_hash = reg
+                .register_wire(&format!("{}_{}", case, idx), &bytes)
+                .expect("wire form registers under canonical form_hash");
             encoded.push(bytes);
         }
 

@@ -35,8 +35,6 @@
 
 use crate::opcode::Opcode;
 use crate::value::{Hash, SubstanceHash, TrapKind, Value};
-use nom::bytes::complete::{tag as nom_tag, take};
-use nom::IResult;
 use thiserror::Error;
 
 // ---------- public types ----------
@@ -84,7 +82,7 @@ pub enum WireError {
     BadMagic,
     #[error("wire: bad version (expected {expected}, got {got})")]
     BadVersion { expected: u8, got: u8 },
-    #[error("wire: LEB128 overflow")]
+    #[error("wire: LEB128 overflow or non-canonical encoding")]
     LebOverflow,
     #[error("wire: truncated input")]
     Truncated,
@@ -141,7 +139,7 @@ pub fn encode_form(form: &Form) -> Result<Vec<u8>, WireError> {
 
 /// Decode a `Form` from canonical wire bytes. The trailing
 /// BLAKE3 hash is verified against the prefix, and any trailing
-/// bytes beyond the hash are a `TrailingGarbage` error.
+/// bytes beyond the Form record are a `TrailingGarbage` error.
 pub fn decode_form(input: &[u8]) -> Result<Form, WireError> {
     if input.len() < 4 + 1 + 32 {
         return Err(WireError::Truncated);
@@ -155,313 +153,251 @@ pub fn decode_form(input: &[u8]) -> Result<Form, WireError> {
         return Err(WireError::BadFormHash);
     }
 
-    // Now parse the body with nom. Any residual after the Form
-    // record is `TrailingGarbage`.
-    let (rest, form) = parse_form_body(body).map_err(map_nom_err)?;
-    if !rest.is_empty() {
+    let mut cur = Cursor::new(body);
+    let form = parse_form_body(&mut cur)?;
+    if cur.remaining() != 0 {
         return Err(WireError::TrailingGarbage);
     }
     Ok(form)
 }
 
-// ---------- nom decoder helpers ----------
+// ---------- bounded zero-panic cursor decoder ----------
 
-type NomErr<'a> = nom::Err<nom::error::Error<&'a [u8]>>;
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
 
-fn map_nom_err<'a>(e: NomErr<'a>) -> WireError {
-    // We surface parser errors uniformly as Truncated unless
-    // the inner body-level functions have already returned a
-    // more specific WireError by short-circuiting. This is
-    // adequate for the scaffold: failing tests inspect the
-    // variant and we can tighten later.
-    match e {
-        nom::Err::Incomplete(_) => WireError::Truncated,
-        _ => WireError::Truncated,
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn take_u8(&mut self) -> Result<u8, WireError> {
+        let b = *self.bytes.get(self.pos).ok_or(WireError::Truncated)?;
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn take_slice(&mut self, len: usize) -> Result<&'a [u8], WireError> {
+        let end = self.pos.checked_add(len).ok_or(WireError::Truncated)?;
+        if end > self.bytes.len() {
+            return Err(WireError::Truncated);
+        }
+        let s = &self.bytes[self.pos..end];
+        self.pos = end;
+        Ok(s)
     }
 }
 
-fn parse_form_body(i: &[u8]) -> IResult<&[u8], Form> {
-    let (i, _) = nom_tag(MAGIC.as_slice())(i)?;
-    let (i, ver) = take(1usize)(i)?;
-    if ver[0] != VERSION {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Tag,
-        )));
+fn parse_form_body(cur: &mut Cursor<'_>) -> Result<Form, WireError> {
+    let magic = cur.take_slice(4)?;
+    if magic != MAGIC {
+        return Err(WireError::BadMagic);
+    }
+    let ver = cur.take_u8()?;
+    if ver != VERSION {
+        return Err(WireError::BadVersion {
+            expected: VERSION,
+            got: ver,
+        });
     }
 
-    let (i, type_tag) = read_string_nom(i)?;
-    let (i, arity) = read_uleb128_u32_nom(i)?;
-    let (i, locals_n) = read_uleb128_u32_nom(i)?;
+    let type_tag = read_string(cur)?;
+    let arity = read_uleb128_u32(cur)?;
+    let locals_n = read_uleb128_u32(cur)?;
 
-    let (i, caps_n) = read_uleb128_u32_nom(i)?;
-    let mut i = i;
-    let mut declared_caps = Vec::with_capacity(caps_n as usize);
+    let caps_n = read_uleb128_u32(cur)?;
+    // Cap pre-allocation to what remaining input can actually hold (32B/hash)
+    // so crafted inputs cannot trigger OOM panics before bounds checks run.
+    let mut declared_caps = Vec::with_capacity((caps_n as usize).min(cur.remaining() / 32));
     for _ in 0..caps_n {
-        let (i2, bytes) = take(32usize)(i)?;
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(bytes);
-        declared_caps.push(SubstanceHash(arr));
-        i = i2;
+        declared_caps.push(read_hash(cur)?);
     }
 
-    let (mut i, traps_n) = read_uleb128_u32_nom(i)?;
-    let mut declared_traps = Vec::with_capacity(traps_n as usize);
+    let traps_n = read_uleb128_u32(cur)?;
+    let mut declared_traps = Vec::with_capacity((traps_n as usize).min(cur.remaining()));
     for _ in 0..traps_n {
-        let (i2, k) = read_trapkind_nom(i)?;
-        declared_traps.push(k);
-        i = i2;
+        declared_traps.push(read_trapkind(cur)?);
     }
 
-    let (mut i, code_len) = read_uleb128_u32_nom(i)?;
-    let mut code = Vec::with_capacity(code_len as usize);
+    let code_len = read_uleb128_u32(cur)?;
+    let mut code = Vec::with_capacity((code_len as usize).min(cur.remaining()));
     for _ in 0..code_len {
-        let (i2, op) = read_opcode_nom(i)?;
-        code.push(op);
-        i = i2;
+        code.push(read_opcode(cur)?);
     }
 
-    Ok((
-        i,
-        Form {
-            type_tag,
-            arity,
-            locals_n,
-            declared_caps,
-            declared_traps,
-            code,
-        },
-    ))
+    Ok(Form {
+        type_tag,
+        arity,
+        locals_n,
+        declared_caps,
+        declared_traps,
+        code,
+    })
 }
 
-fn read_string_nom(i: &[u8]) -> IResult<&[u8], String> {
-    let (i, len) = read_uleb128_u32_nom(i)?;
-    let (i, bytes) = take(len as usize)(i)?;
-    let s = std::str::from_utf8(bytes)
-        .map_err(|_| nom::Err::Error(nom::error::Error::new(i, nom::error::ErrorKind::Tag)))?
-        .to_string();
-    Ok((i, s))
+fn read_string(cur: &mut Cursor<'_>) -> Result<String, WireError> {
+    let len = read_uleb128_u32(cur)? as usize;
+    let bytes = cur.take_slice(len)?;
+    std::str::from_utf8(bytes)
+        .map(str::to_string)
+        .map_err(|_| WireError::BadUtf8)
 }
 
-fn read_hash_nom(i: &[u8]) -> IResult<&[u8], Hash> {
-    let (i, bytes) = take(32usize)(i)?;
+fn read_hash(cur: &mut Cursor<'_>) -> Result<Hash, WireError> {
+    let bytes = cur.take_slice(32)?;
     let mut arr = [0u8; 32];
     arr.copy_from_slice(bytes);
-    Ok((i, SubstanceHash(arr)))
+    Ok(SubstanceHash(arr))
 }
 
-fn read_opcode_nom(i: &[u8]) -> IResult<&[u8], Opcode> {
-    let (i, tag) = take(1usize)(i)?;
-    let t = tag[0];
+fn read_opcode(cur: &mut Cursor<'_>) -> Result<Opcode, WireError> {
+    let t = cur.take_u8()?;
     match t {
-        0x00 => {
-            let (i, v) = read_value_nom(i)?;
-            Ok((i, Opcode::Push(v)))
-        }
-        0x01 => Ok((i, Opcode::Pop)),
-        0x02 => {
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::Load(n)))
-        }
-        0x03 => {
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::Store(n)))
-        }
-        0x04 => Ok((i, Opcode::Add)),
-        0x05 => Ok((i, Opcode::Sub)),
-        0x06 => Ok((i, Opcode::Eq)),
-        0x07 => Ok((i, Opcode::Lt)),
-        0x08 => {
-            let (i, off) = read_zigzag_i32_nom(i)?;
-            Ok((i, Opcode::Jmp(off)))
-        }
-        0x09 => {
-            let (i, off) = read_zigzag_i32_nom(i)?;
-            Ok((i, Opcode::Jmpz(off)))
-        }
+        0x00 => Ok(Opcode::Push(read_value(cur)?)),
+        0x01 => Ok(Opcode::Pop),
+        0x02 => Ok(Opcode::Load(read_uleb128_u32(cur)?)),
+        0x03 => Ok(Opcode::Store(read_uleb128_u32(cur)?)),
+        0x04 => Ok(Opcode::Add),
+        0x05 => Ok(Opcode::Sub),
+        0x06 => Ok(Opcode::Eq),
+        0x07 => Ok(Opcode::Lt),
+        0x08 => Ok(Opcode::Jmp(read_zigzag_i32(cur)?)),
+        0x09 => Ok(Opcode::Jmpz(read_zigzag_i32(cur)?)),
         0x0A => {
-            let (i, form) = read_hash_nom(i)?;
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::Call { form, n }))
+            let form = read_hash(cur)?;
+            let n = read_uleb128_u32(cur)?;
+            Ok(Opcode::Call { form, n })
         }
-        0x0B => Ok((i, Opcode::Ret)),
-        0x0C => Ok((i, Opcode::MakePair)),
-        0x0D => Ok((i, Opcode::Fst)),
-        0x0E => Ok((i, Opcode::Snd)),
-        0x0F => {
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::MakeVec(n)))
-        }
-        0x10 => {
-            let (i, s) = read_string_nom(i)?;
-            Ok((i, Opcode::Seal(s)))
-        }
-        0x11 => Ok((i, Opcode::Read)),
-        0x12 => Ok((i, Opcode::Pin)),
-        0x13 => Ok((i, Opcode::Unpin)),
-        0x14 => Ok((i, Opcode::CapHeld)),
-        0x15 => Ok((i, Opcode::Attenuate)),
-        0x16 => {
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::Invoke { n }))
-        }
-        0x17 => Ok((i, Opcode::Revoke)),
-        0x18 => Ok((i, Opcode::Append)),
-        0x19 => Ok((i, Opcode::Why)),
-        0x1A => Ok((i, Opcode::Yield)),
-        0x1B => Ok((i, Opcode::Split)),
-        0x1C => {
-            let (i, k) = read_trapkind_nom(i)?;
-            Ok((i, Opcode::Trap(k)))
-        }
-        0x1D => Ok((i, Opcode::Assert)),
-        0x1E => Ok((i, Opcode::SelfHash)),
-        0x1F => Ok((i, Opcode::ParseForm)),
-        0x20 => Ok((i, Opcode::BindSlot)),
-        0x21 => Ok((i, Opcode::ReadSlot)),
-        0x22 => {
-            let (i, n) = read_uleb128_u32_nom(i)?;
-            Ok((i, Opcode::CallI { n }))
-        }
-        _ => Err(nom::Err::Error(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Tag,
-        ))),
+        0x0B => Ok(Opcode::Ret),
+        0x0C => Ok(Opcode::MakePair),
+        0x0D => Ok(Opcode::Fst),
+        0x0E => Ok(Opcode::Snd),
+        0x0F => Ok(Opcode::MakeVec(read_uleb128_u32(cur)?)),
+        0x10 => Ok(Opcode::Seal(read_string(cur)?)),
+        0x11 => Ok(Opcode::Read),
+        0x12 => Ok(Opcode::Pin),
+        0x13 => Ok(Opcode::Unpin),
+        0x14 => Ok(Opcode::CapHeld),
+        0x15 => Ok(Opcode::Attenuate),
+        0x16 => Ok(Opcode::Invoke {
+            n: read_uleb128_u32(cur)?,
+        }),
+        0x17 => Ok(Opcode::Revoke),
+        0x18 => Ok(Opcode::Append),
+        0x19 => Ok(Opcode::Why),
+        0x1A => Ok(Opcode::Yield),
+        0x1B => Ok(Opcode::Split),
+        0x1C => Ok(Opcode::Trap(read_trapkind(cur)?)),
+        0x1D => Ok(Opcode::Assert),
+        0x1E => Ok(Opcode::SelfHash),
+        0x1F => Ok(Opcode::ParseForm),
+        0x20 => Ok(Opcode::BindSlot),
+        0x21 => Ok(Opcode::ReadSlot),
+        0x22 => Ok(Opcode::CallI {
+            n: read_uleb128_u32(cur)?,
+        }),
+        other => Err(WireError::BadOpcodeTag(other)),
     }
 }
 
-fn read_value_nom(i: &[u8]) -> IResult<&[u8], Value> {
-    let (i, tag) = take(1usize)(i)?;
-    match tag[0] {
-        0x00 => Ok((i, Value::Unit)),
-        0x01 => {
-            let (i, b) = take(1usize)(i)?;
-            let v = match b[0] {
-                0 => Value::Bool(false),
-                1 => Value::Bool(true),
-                _ => {
-                    return Err(nom::Err::Error(nom::error::Error::new(
-                        i,
-                        nom::error::ErrorKind::Tag,
-                    )))
-                }
-            };
-            Ok((i, v))
-        }
-        0x02 => {
-            let (i, n) = read_uleb128_u128_nom(i)?;
-            Ok((i, Value::Nat(n)))
-        }
-        0x03 => {
-            let (i, h) = read_hash_nom(i)?;
-            Ok((i, Value::Hash(h)))
-        }
+fn read_value(cur: &mut Cursor<'_>) -> Result<Value, WireError> {
+    let tag = cur.take_u8()?;
+    match tag {
+        0x00 => Ok(Value::Unit),
+        0x01 => match cur.take_u8()? {
+            0 => Ok(Value::Bool(false)),
+            1 => Ok(Value::Bool(true)),
+            other => Err(WireError::BadBool(other)),
+        },
+        0x02 => Ok(Value::Nat(read_uleb128_u128(cur)?)),
+        0x03 => Ok(Value::Hash(read_hash(cur)?)),
         0x04 => {
-            let (i, len) = read_uleb128_u32_nom(i)?;
-            let (i, bytes) = take(len as usize)(i)?;
-            Ok((i, Value::Bytes(bytes.to_vec())))
+            let len = read_uleb128_u32(cur)? as usize;
+            let bytes = cur.take_slice(len)?;
+            Ok(Value::Bytes(bytes.to_vec()))
         }
-        0x05 => {
-            let (i, h) = read_hash_nom(i)?;
-            Ok((i, Value::Cell(h)))
-        }
-        0x06 => {
-            let (i, h) = read_hash_nom(i)?;
-            Ok((i, Value::Cont(h)))
-        }
-        _ => Err(nom::Err::Error(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Tag,
-        ))),
+        0x05 => Ok(Value::Cell(read_hash(cur)?)),
+        0x06 => Ok(Value::Cont(read_hash(cur)?)),
+        other => Err(WireError::BadValueTag(other)),
     }
 }
 
-fn read_trapkind_nom(i: &[u8]) -> IResult<&[u8], TrapKind> {
-    let (i, tag) = take(1usize)(i)?;
-    match tag[0] {
-        0x00 => {
-            let (i, s) = read_string_nom(i)?;
-            Ok((i, TrapKind::EBadLocal(s)))
-        }
-        0x01 => {
-            let (i, s) = read_string_nom(i)?;
-            Ok((i, TrapKind::EType(s)))
-        }
-        0x02 => Ok((i, TrapKind::EUnderflow)),
-        0x03 => {
-            let (i, s) = read_string_nom(i)?;
-            Ok((i, TrapKind::EUnheld(s)))
-        }
-        0x04 => Ok((i, TrapKind::ENotHeld)),
-        0x05 => Ok((i, TrapKind::EStale)),
-        0x06 => Ok((i, TrapKind::EOverBudget)),
-        0x07 => Ok((i, TrapKind::EAssert)),
-        0x08 => Ok((i, TrapKind::EUnauthorised)),
-        0x09 => Ok((i, TrapKind::EIgnited)),
-        0x0A => Ok((i, TrapKind::EReplayDiverged)),
-        _ => Err(nom::Err::Error(nom::error::Error::new(
-            i,
-            nom::error::ErrorKind::Tag,
-        ))),
+fn read_trapkind(cur: &mut Cursor<'_>) -> Result<TrapKind, WireError> {
+    let tag = cur.take_u8()?;
+    match tag {
+        0x00 => Ok(TrapKind::EBadLocal(read_string(cur)?)),
+        0x01 => Ok(TrapKind::EType(read_string(cur)?)),
+        0x02 => Ok(TrapKind::EUnderflow),
+        0x03 => Ok(TrapKind::EUnheld(read_string(cur)?)),
+        0x04 => Ok(TrapKind::ENotHeld),
+        0x05 => Ok(TrapKind::EStale),
+        0x06 => Ok(TrapKind::EOverBudget),
+        0x07 => Ok(TrapKind::EAssert),
+        0x08 => Ok(TrapKind::EUnauthorised),
+        0x09 => Ok(TrapKind::EIgnited),
+        0x0A => Ok(TrapKind::EReplayDiverged),
+        other => Err(WireError::BadTrapTag(other)),
     }
 }
 
-// ---------- LEB128 decoders (nom flavour) ----------
+// ---------- canonical LEB128 decoders ----------
 
-fn read_uleb128_u32_nom(mut i: &[u8]) -> IResult<&[u8], u32> {
+fn read_uleb128_u32(cur: &mut Cursor<'_>) -> Result<u32, WireError> {
     let mut result: u64 = 0;
-    let mut shift = 0;
+    let mut shift: u32 = 0;
     for _ in 0..5 {
-        let (rest, byte) = take(1usize)(i)?;
-        i = rest;
-        let b = byte[0];
-        result |= ((b & 0x7F) as u64) << shift;
+        let b = cur.take_u8()?;
+        let low = (b & 0x7F) as u64;
         if b & 0x80 == 0 {
-            if result > u32::MAX as u64 {
-                return Err(nom::Err::Error(nom::error::Error::new(
-                    i,
-                    nom::error::ErrorKind::TooLarge,
-                )));
+            // Reject non-canonical trailing zero bytes (e.g., 0x80 0x00)
+            if shift > 0 && low == 0 {
+                return Err(WireError::LebOverflow);
             }
-            return Ok((i, result as u32));
+            result |= low << shift;
+            if result > u32::MAX as u64 {
+                return Err(WireError::LebOverflow);
+            }
+            return Ok(result as u32);
         }
+        result |= low << shift;
         shift += 7;
     }
-    Err(nom::Err::Error(nom::error::Error::new(
-        i,
-        nom::error::ErrorKind::TooLarge,
-    )))
+    Err(WireError::LebOverflow)
 }
 
-fn read_uleb128_u128_nom(mut i: &[u8]) -> IResult<&[u8], u128> {
+fn read_uleb128_u128(cur: &mut Cursor<'_>) -> Result<u128, WireError> {
     let mut result: u128 = 0;
     let mut shift: u32 = 0;
     for _ in 0..19 {
-        let (rest, byte) = take(1usize)(i)?;
-        i = rest;
-        let b = byte[0];
-        result |= ((b & 0x7F) as u128) << shift;
+        let b = cur.take_u8()?;
+        let low = b & 0x7F;
+        // 19th byte (shift == 126) can carry at most 2 payload bits (bits 126..127)
+        // and must not set the continuation bit.
+        if shift == 126 && (b & 0x80 != 0 || low > 0x03) {
+            return Err(WireError::LebOverflow);
+        }
         if b & 0x80 == 0 {
-            return Ok((i, result));
+            if shift > 0 && low == 0 {
+                return Err(WireError::LebOverflow);
+            }
+            result |= (low as u128) << shift;
+            return Ok(result);
         }
+        result |= (low as u128) << shift;
         shift += 7;
-        if shift >= 128 {
-            return Err(nom::Err::Error(nom::error::Error::new(
-                i,
-                nom::error::ErrorKind::TooLarge,
-            )));
-        }
     }
-    Err(nom::Err::Error(nom::error::Error::new(
-        i,
-        nom::error::ErrorKind::TooLarge,
-    )))
+    Err(WireError::LebOverflow)
 }
 
-fn read_zigzag_i32_nom(i: &[u8]) -> IResult<&[u8], i32> {
-    let (i, u) = read_uleb128_u32_nom(i)?;
-    let n = ((u >> 1) as i32) ^ -((u & 1) as i32);
-    Ok((i, n))
+fn read_zigzag_i32(cur: &mut Cursor<'_>) -> Result<i32, WireError> {
+    let u = read_uleb128_u32(cur)?;
+    Ok(((u >> 1) as i32) ^ -((u & 1) as i32))
 }
 
 // ---------- encoders ----------
@@ -656,13 +592,20 @@ fn encode_trapkind(out: &mut Vec<u8>, k: &TrapKind) -> Result<(), WireError> {
 mod tests {
     use super::*;
 
+    fn reseal_body(body: &[u8]) -> Vec<u8> {
+        let mut out = body.to_vec();
+        out.extend_from_slice(blake3::hash(body).as_bytes());
+        out
+    }
+
     #[test]
     fn uleb128_u32_roundtrip() {
         for v in [0u32, 1, 127, 128, 16383, 16384, u32::MAX] {
             let mut buf = Vec::new();
             write_uleb128_u32(&mut buf, v);
-            let (rest, got) = read_uleb128_u32_nom(&buf).unwrap();
-            assert!(rest.is_empty());
+            let mut cur = Cursor::new(&buf);
+            let got = read_uleb128_u32(&mut cur).unwrap();
+            assert_eq!(cur.remaining(), 0);
             assert_eq!(got, v);
         }
     }
@@ -672,8 +615,9 @@ mod tests {
         for v in [0i32, 1, -1, 63, -64, i32::MAX, i32::MIN] {
             let mut buf = Vec::new();
             write_zigzag_i32(&mut buf, v);
-            let (rest, got) = read_zigzag_i32_nom(&buf).unwrap();
-            assert!(rest.is_empty());
+            let mut cur = Cursor::new(&buf);
+            let got = read_zigzag_i32(&mut cur).unwrap();
+            assert_eq!(cur.remaining(), 0);
             assert_eq!(got, v);
         }
     }
@@ -683,10 +627,40 @@ mod tests {
         for v in [0u128, 1, 127, 128, u64::MAX as u128, u128::MAX] {
             let mut buf = Vec::new();
             write_uleb128_u128(&mut buf, v);
-            let (rest, got) = read_uleb128_u128_nom(&buf).unwrap();
-            assert!(rest.is_empty());
+            let mut cur = Cursor::new(&buf);
+            let got = read_uleb128_u128(&mut cur).unwrap();
+            assert_eq!(cur.remaining(), 0);
             assert_eq!(got, v);
         }
+    }
+
+    #[test]
+    fn uleb128_rejects_overlong_and_u128_overflow_bits() {
+        // Non-canonical overlong encoding of 0: 0x80 0x00
+        let mut cur = Cursor::new(&[0x80, 0x00]);
+        assert_eq!(read_uleb128_u32(&mut cur), Err(WireError::LebOverflow));
+        let mut cur2 = Cursor::new(&[0x80, 0x00]);
+        assert_eq!(read_uleb128_u128(&mut cur2), Err(WireError::LebOverflow));
+
+        // 19th byte of u128 with bit 2 set (0x04 -> overflows 128 bits)
+        let mut bad_u128 = [0xFFu8; 19];
+        bad_u128[18] = 0x04;
+        let mut cur3 = Cursor::new(&bad_u128);
+        assert_eq!(read_uleb128_u128(&mut cur3), Err(WireError::LebOverflow));
+    }
+
+    #[test]
+    fn crafted_huge_counts_return_truncated_without_oom() {
+        // Valid magic + version + tag + arity + locals_n + caps_n=u32::MAX + no hashes
+        let mut body = Vec::new();
+        body.extend_from_slice(MAGIC);
+        body.push(VERSION);
+        write_string(&mut body, "Form/v1");
+        write_uleb128_u32(&mut body, 0);
+        write_uleb128_u32(&mut body, 0);
+        write_uleb128_u32(&mut body, u32::MAX);
+        let wire = reseal_body(&body);
+        assert_eq!(decode_form(&wire), Err(WireError::Truncated));
     }
 
     #[test]
@@ -712,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn bad_magic_rejected() {
+    fn bad_magic_and_version_report_exact_errors() {
         let form = Form {
             type_tag: "Form/v1".into(),
             arity: 0,
@@ -721,14 +695,25 @@ mod tests {
             declared_traps: vec![],
             code: vec![Opcode::Ret],
         };
-        let mut bytes = encode_form(&form).unwrap();
-        bytes[0] = b'X';
-        // Fix the trailing hash so we fail on magic, not hash.
+        let bytes = encode_form(&form).unwrap();
         let body_end = bytes.len() - 32;
-        let h = blake3::hash(&bytes[..body_end]);
-        bytes[body_end..].copy_from_slice(h.as_bytes());
-        let err = decode_form(&bytes).unwrap_err();
-        assert!(matches!(err, WireError::Truncated)); // magic failure lands as parse err
+
+        let mut bad_magic = bytes[..body_end].to_vec();
+        bad_magic[0] = b'X';
+        assert_eq!(
+            decode_form(&reseal_body(&bad_magic)),
+            Err(WireError::BadMagic)
+        );
+
+        let mut bad_ver = bytes[..body_end].to_vec();
+        bad_ver[4] = 9;
+        assert_eq!(
+            decode_form(&reseal_body(&bad_ver)),
+            Err(WireError::BadVersion {
+                expected: VERSION,
+                got: 9
+            })
+        );
     }
 
     #[test]

@@ -280,7 +280,10 @@ fn bad_opcode_tag_rejected() {
     // actually exercise BadOpcodeTag.
     let h = blake3::hash(&bytes[..body_end]);
     bytes[body_end..].copy_from_slice(h.as_bytes());
-    assert!(decode_form(&bytes).is_err());
+    assert_eq!(
+        decode_form(&bytes).unwrap_err(),
+        WireError::BadOpcodeTag(0xFE)
+    );
 }
 
 #[test]
@@ -310,21 +313,66 @@ fn trailing_garbage_rejected() {
         code: vec![Opcode::Ret],
     };
     let mut bytes = encode_form(&form).unwrap();
-    bytes.push(0x00);
-    // Pushing a byte breaks the trailing-hash invariant first,
-    // so we resync the hash to isolate the trailing-garbage case.
+    // Insert an extra garbage byte directly after the body and before the
+    // trailing 32-byte hash, then re-seal the hash.
     let body_end = bytes.len() - 32;
-    let h = blake3::hash(&bytes[..body_end]);
-    bytes[body_end..].copy_from_slice(h.as_bytes());
-    let err = decode_form(&bytes).unwrap_err();
-    // After the resync, the extra byte is now inside the hashed
-    // prefix, which means the decoder either sees it as a stray
-    // opcode (BadOpcodeTag) or as trailing garbage depending on
-    // where it lands. We accept either: both mean "rejected".
-    assert!(matches!(
-        err,
-        WireError::TrailingGarbage | WireError::Truncated
-    ));
+    bytes.insert(body_end, 0x00);
+    let new_body_end = bytes.len() - 32;
+    let h = blake3::hash(&bytes[..new_body_end]);
+    bytes[new_body_end..].copy_from_slice(h.as_bytes());
+    assert_eq!(decode_form(&bytes).unwrap_err(), WireError::TrailingGarbage);
+}
+
+#[test]
+fn exact_wire_error_variants_reported_for_malformed_fields() {
+    fn seal_body(mut body: Vec<u8>) -> Vec<u8> {
+        let h = blake3::hash(&body);
+        body.extend_from_slice(h.as_bytes());
+        body
+    }
+
+    // BadValueTag (0x77) in PUSH
+    let bad_val = seal_body(vec![
+        b'I', b'S', b'F', b'1', 0x01, 7, b'F', b'o', b'r', b'm', b'/', b'v', b'1', 0, 0, 0, 0, 1,
+        0x00, 0x77,
+    ]);
+    assert_eq!(
+        decode_form(&bad_val).unwrap_err(),
+        WireError::BadValueTag(0x77)
+    );
+
+    // BadBool (0x02) in PUSH Bool
+    let bad_bool = seal_body(vec![
+        b'I', b'S', b'F', b'1', 0x01, 7, b'F', b'o', b'r', b'm', b'/', b'v', b'1', 0, 0, 0, 0, 1,
+        0x00, 0x01, 0x02,
+    ]);
+    assert_eq!(
+        decode_form(&bad_bool).unwrap_err(),
+        WireError::BadBool(0x02)
+    );
+
+    // BadTrapTag (0x0B) in declared_traps
+    let bad_trap = seal_body(vec![
+        b'I', b'S', b'F', b'1', 0x01, 7, b'F', b'o', b'r', b'm', b'/', b'v', b'1', 0, 0, 0, 1,
+        0x0B, 1, 0x0B,
+    ]);
+    assert_eq!(
+        decode_form(&bad_trap).unwrap_err(),
+        WireError::BadTrapTag(0x0B)
+    );
+
+    // BadUtf8 in type_tag
+    let bad_utf8 = seal_body(vec![
+        b'I', b'S', b'F', b'1', 0x01, 2, 0xFF, 0xFE, 0, 0, 0, 0, 1, 0x0B,
+    ]);
+    assert_eq!(decode_form(&bad_utf8).unwrap_err(), WireError::BadUtf8);
+
+    // LebOverflow (6 continuation bytes for u32 arity)
+    let leb_ovf = seal_body(vec![
+        b'I', b'S', b'F', b'1', 0x01, 7, b'F', b'o', b'r', b'm', b'/', b'v', b'1', 0x80, 0x80,
+        0x80, 0x80, 0x80, 0x01, 0, 0, 0, 1, 0x0B,
+    ]);
+    assert_eq!(decode_form(&leb_ovf).unwrap_err(), WireError::LebOverflow);
 }
 
 #[test]

@@ -253,6 +253,34 @@ fn micro_s07_round_trips() {
     assert_eq!(decoded, s07, "decode(encode(S07)) should be the identity");
 }
 
+#[test]
+fn register_wire_executes_golden_call_chain_by_canonical_hash() {
+    // Regression test for canonical form_hash indexing in FormRegistry::register_wire:
+    // MICRO_S07_GOLDEN_BYTES embeds F_GOLDEN_HASH_HEX (the trailing 32-byte hash of
+    // F_GOLDEN_BYTES). Registering both via register_wire must let CALL resolve F
+    // directly without double-hashing.
+    let mut reg = ignis0::FormRegistry::new();
+    let f_hash = reg.register_wire("F", F_GOLDEN_BYTES).expect("F registers");
+    assert_eq!(hex(&f_hash.0), F_GOLDEN_HASH_HEX);
+
+    let s07_hash = reg
+        .register_wire("micro-S-07", MICRO_S07_GOLDEN_BYTES)
+        .expect("S07 registers");
+    assert_eq!(hex(&s07_hash.0), MICRO_S07_GOLDEN_HASH_HEX);
+
+    let loaded = reg.get(&s07_hash).expect("S07 present").clone();
+    let mut store = ignis0::SubstanceStore::new();
+    let mut state =
+        ignis0::ExecState::new(s07_hash, loaded.code, loaded.locals_n, vec![Value::Nat(42)]);
+    let mut interp = ignis0::Interpreter::new(&mut store).with_registry(&reg);
+    let verdict = interp.run(&mut state, 100);
+    assert!(
+        matches!(verdict, ignis0::ExecVerdict::Returned(Value::Nat(43))),
+        "register_wire chain must evaluate F(42) = 43, got {:?}",
+        verdict
+    );
+}
+
 // ── Regeneration helper ───────────────────────────────────────
 
 #[test]

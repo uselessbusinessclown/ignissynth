@@ -100,13 +100,17 @@ impl FormRegistry {
     /// the v0.2.3-ignis0-fp indirect-case harness a single entry
     /// point for registering Forms from their canonical bytes.
     ///
-    /// Naming: the content hash is BLAKE3 over the *entire* wire
-    /// byte sequence, including the trailing 32-byte self-hash.
-    /// This is the hash any reasonable sealer would assign, and
-    /// it matches what CALL expects at dispatch time.
+    /// Naming: per `kernel/IL.md` § "Byte-exact wire grammar (v1)",
+    /// the canonical `form_hash` is the trailing 32-byte BLAKE3 of
+    /// the prefix (`bytes[..bytes.len() - 32]`), which `decode_form`
+    /// has already verified. Using this canonical hash ensures exact
+    /// parity with `CALL` targets, golden tests, `ignis0-asm`, and
+    /// `IGSB` seed bundles.
     pub fn register_wire(&mut self, name: &str, bytes: &[u8]) -> Result<Hash, WireError> {
         let form: Form = decode_form(bytes)?;
-        let hash = Hash::of(bytes);
+        let mut raw_hash = [0u8; 32];
+        raw_hash.copy_from_slice(&bytes[bytes.len() - 32..]);
+        let hash = Hash::from(blake3::Hash::from(raw_hash));
         let loaded = LoadedForm {
             code: form.code,
             locals_n: form.locals_n as usize,

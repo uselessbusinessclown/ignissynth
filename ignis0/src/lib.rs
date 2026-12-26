@@ -22,6 +22,7 @@ pub mod pretty;
 pub mod registry;
 pub mod rsi_harness;
 pub mod runner;
+pub mod sealer;
 pub mod store;
 pub mod value;
 pub mod verify;
@@ -60,6 +61,11 @@ pub use registry::{FormRegistry, LoadedForm};
 pub use rsi_harness::{RsiDecision, RsiEpochRecord, RsiIgnitionHarness};
 pub use runner::{
     run_envelope, run_envelope_with_mode, EnvelopeMode, EnvelopeRunResult, OpDecision,
+};
+pub use sealer::{
+    compile_sexp_form, is_sexp_form_source, parse_sexp, parse_sexp_forms, pretty_print_sexp_source,
+    seal_kernel_seed, ParsedSexpForm, SealedFormArtifact, SealedFormSummary, SealedSeedBundle,
+    SealedSeedReport, SealerConfig, SealerError, Sexp,
 };
 pub use store::{Store, SubstanceStore, TrieStore};
 pub use value::{Hash, SubstanceHash, TrapKind, Value};
